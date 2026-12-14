@@ -1,0 +1,4 @@
+TRUSTFUND DELIVERY RECEIPT #001
+Recipient: Local Red Cross Relief Unit
+Confirmed Receipt: 0.40 ETH disbursed on-chain
+Items Distributed: 200/200 relief packages handed to affected households.

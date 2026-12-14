@@ -1,0 +1,79 @@
+import { ethers } from "ethers";
+
+export function shortAddress(address?: string, chars = 4): string {
+  if (!address) return "";
+  return `${address.slice(0, chars + 2)}...${address.slice(-chars)}`;
+}
+
+export function formatEth(wei: bigint, decimals = 4): string {
+  const num = Number(ethers.formatEther(wei));
+  if (num === 0) return "0";
+  if (num < 0.0001) return "< 0.0001";
+  return Number(num.toFixed(decimals)).toString();
+}
+
+export function formatDateTime(unixSeconds: number): string {
+  if (!unixSeconds) return "—";
+  return new Date(unixSeconds * 1000).toLocaleString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function formatTimeRemaining(deadlineSeconds: number): string {
+  const now = Math.floor(Date.now() / 1000);
+  const diff = deadlineSeconds - now;
+  if (diff <= 0) return "Deadline passed";
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  if (days > 0) return `${days}d ${hours}h left`;
+  const mins = Math.floor((diff % 3600) / 60);
+  return `${hours}h ${mins}m left`;
+}
+
+export function getNetworkName(chainId: number): string {
+  if (chainId === 31337) return "Hardhat Local";
+  if (chainId === 11155111) return "Sepolia Testnet";
+  if (chainId === 1) return "Ethereum Mainnet";
+  return `Chain #${chainId}`;
+}
+
+export function getExplorerTxUrl(chainId: number, txHash: string): string | null {
+  if (chainId === 11155111) return `https://sepolia.etherscan.io/tx/${txHash}`;
+  if (chainId === 1) return `https://etherscan.io/tx/${txHash}`;
+  return null;
+}
+
+export function getExplorerAddressUrl(chainId: number, address: string): string | null {
+  if (chainId === 11155111) return `https://sepolia.etherscan.io/address/${address}`;
+  if (chainId === 1) return `https://etherscan.io/address/${address}`;
+  return null;
+}
+
+export function parseContractError(err: unknown): string {
+  const anyErr = err as {
+    reason?: string;
+    shortMessage?: string;
+    message?: string;
+    errorName?: string;
+    data?: string;
+  };
+  if (anyErr?.reason) return anyErr.reason;
+  if (anyErr?.shortMessage) {
+    const cleaned = anyErr.shortMessage.replace(/^execution reverted:\s*/i, "");
+    if (cleaned.includes("user rejected")) return "Transaction cancelled in MetaMask.";
+    return cleaned;
+  }
+  if (anyErr?.message) {
+    if (anyErr.message.includes("user rejected") || anyErr.message.includes("ACTION_REJECTED")) {
+      return "Transaction cancelled in MetaMask.";
+    }
+    const customMatch = anyErr.message.match(/reverted with custom error '([^']+)'/);
+    if (customMatch) return `Smart contract rejected: ${customMatch[1]}`;
+    return anyErr.message.slice(0, 180);
+  }
+  return "Transaction failed. Please check your wallet and inputs.";
+}

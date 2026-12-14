@@ -1,0 +1,21 @@
+{
+  "name": "trustfund-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TrustFund — Blockchain DApp for Transparent End-to-End Charity Tracking (Donor to Recipient)",
+  "scripts": {
+    "install:all": "npm --prefix contracts install && npm --prefix frontend install",
+    "contracts:compile": "npm --prefix contracts run compile",
+    "contracts:test": "npm --prefix contracts run test",
+    "contracts:gas": "npm --prefix contracts run test:gas",
+    "contracts:coverage": "npm --prefix contracts run coverage",
+    "contracts:node": "npm --prefix contracts run node",
+    "contracts:deploy:local": "npm --prefix contracts run deploy:local",
+    "contracts:seed:local": "npm --prefix contracts run seed:local",
+    "contracts:fastforward:local": "npm --prefix contracts run fastforward:local",
+    "contracts:deploy:sepolia": "npm --prefix contracts run deploy:sepolia",
+    "proofs:server": "node server/proof-server.mjs",
+    "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:build": "npm --prefix frontend run build"
+  }
+}

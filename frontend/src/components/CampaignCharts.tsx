@@ -1,0 +1,302 @@
+import React from "react";
+import { ethers } from "ethers";
+import {
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  Tooltip,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  ReferenceLine,
+  AreaChart,
+  Area,
+} from "recharts";
+import { DonationData, DonorShare, MilestoneData, MilestoneStatus } from "../types/charity";
+import { formatDateTime, shortAddress } from "../utils/format";
+
+interface FundLifecycleDonutProps {
+  totalRaisedWei: bigint;
+  confirmedWei: bigint;
+  disbursedPendingWei: bigint;
+  escrowWei: bigint;
+  refundedWei: bigint;
+  title?: string;
+}
+
+/**
+ * Chart #2: Fund Lifecycle Breakdown Donut Chart ("Where is the money now?")
+ */
+export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
+  totalRaisedWei,
+  confirmedWei,
+  disbursedPendingWei,
+  escrowWei,
+  refundedWei,
+  title = "Fund Allocation & Escrow Status",
+}) => {
+  const totalEth = Number(ethers.formatEther(totalRaisedWei));
+
+  const slices = [
+    {
+      name: "Confirmed Delivered",
+      value: Number(ethers.formatEther(confirmedWei)),
+      color: "#10b981",
+    },
+    {
+      name: "Disbursed (Pending Confirm)",
+      value: Number(ethers.formatEther(disbursedPendingWei)),
+      color: "#0284c7",
+    },
+    {
+      name: "Locked in Escrow",
+      value: Number(ethers.formatEther(escrowWei)),
+      color: "#f59e0b",
+    },
+    {
+      name: "Refunded to Donors",
+      value: Number(ethers.formatEther(refundedWei)),
+      color: "#f43f5e",
+    },
+  ].filter((s) => s.value > 0);
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="mb-2 flex items-center justify-between">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">{title}</h3>
+          <p className="text-xs text-slate-500">Live breakdown of all on-chain ETH</p>
+        </div>
+      </div>
+
+      {totalEth === 0 ? (
+        <div className="flex h-52 items-center justify-center text-sm text-slate-400">
+          No donations recorded yet.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 items-center gap-4">
+          <div className="relative h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={slices}
+                  dataKey="value"
+                  nameKey="name"
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={56}
+                  outerRadius={82}
+                  paddingAngle={2}
+                >
+                  {slices.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  formatter={(value: number) => [`${value.toFixed(4)} ETH`, "Amount"]}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+              <span className="text-[11px] font-medium text-slate-500">Total Raised</span>
+              <span className="text-lg font-bold text-slate-900">
+                {totalEth.toFixed(2)} ETH
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {slices.map((s) => {
+              const pct = totalEth > 0 ? (s.value / totalEth) * 100 : 0;
+              return (
+                <div
+                  key={s.name}
+                  className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full"
+                      style={{ backgroundColor: s.color }}
+                    />
+                    <span className="font-medium text-slate-700">{s.name}</span>
+                  </div>
+                  <div className="text-right font-semibold text-slate-900">
+                    {s.value.toFixed(3)} ETH{" "}
+                    <span className="text-slate-500">({pct.toFixed(1)}%)</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Chart #3: Donor Contribution & Stake-Weighted Voting Power Chart
+ */
+export const DonorVotingPowerChart: React.FC<{ donors: DonorShare[] }> = ({ donors }) => {
+  const data = donors.slice(0, 8).map((d) => ({
+    donor: shortAddress(d.address, 4),
+    fullAddress: d.address,
+    eth: Number(ethers.formatEther(d.amount)),
+    votingPower: d.percentage,
+  }));
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="mb-3">
+        <h3 className="text-sm font-bold text-slate-900">
+          Donor Share &amp; Stake-Weighted Voting Power
+        </h3>
+        <p className="text-xs text-slate-500">
+          Milestone approval requires &ge; 50% cumulative donor weight (anti-Sybil protection)
+        </p>
+      </div>
+
+      {data.length === 0 ? (
+        <div className="flex h-52 items-center justify-center text-sm text-slate-400">
+          No donors yet. Be the first to contribute!
+        </div>
+      ) : (
+        <div className="h-52 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={data} layout="vertical" margin={{ left: 10, right: 20, top: 5, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
+              <XAxis
+                type="number"
+                domain={[0, 100]}
+                tickFormatter={(v) => `${v}%`}
+                tick={{ fontSize: 11, fill: "#64748b" }}
+              />
+              <YAxis
+                type="category"
+                dataKey="donor"
+                width={90}
+                tick={{ fontSize: 11, fill: "#334155", fontFamily: "monospace" }}
+              />
+              <Tooltip
+                formatter={(value: number, _name, item) => [
+                  `${value.toFixed(1)}% (${item.payload.eth.toFixed(4)} ETH)`,
+                  "Voting Weight",
+                ]}
+              />
+              <ReferenceLine
+                x={50}
+                stroke="#10b981"
+                strokeDasharray="4 4"
+                label={{
+                  value: "50% Quorum",
+                  position: "top",
+                  fill: "#059669",
+                  fontSize: 10,
+                }}
+              />
+              <Bar dataKey="votingPower" fill="#0ea5e9" radius={[0, 6, 6, 0]} barSize={20} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Chart #4: Cumulative Donations Over Time Area Chart
+ */
+export const CumulativeDonationsChart: React.FC<{ donations: DonationData[] }> = ({
+  donations,
+}) => {
+  const sorted = [...donations].sort((a, b) => a.timestamp - b.timestamp);
+  let cumulative = 0;
+  const data = sorted.map((d, idx) => {
+    cumulative += Number(ethers.formatEther(d.amount));
+    return {
+      label: `#${d.donationId}`,
+      time: formatDateTime(d.timestamp),
+      cumulativeEth: Number(cumulative.toFixed(4)),
+      giftEth: Number(ethers.formatEther(d.amount)),
+      step: idx + 1,
+    };
+  });
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="mb-3">
+        <h3 className="text-sm font-bold text-slate-900">
+          Cumulative On-Chain Donations Over Time
+        </h3>
+        <p className="text-xs text-slate-500">
+          Derived directly from immutable DonationReceived block timestamps
+        </p>
+      </div>
+
+      {data.length === 0 ? (
+        <div className="flex h-48 items-center justify-center text-sm text-slate-400">
+          Waiting for first on-chain donation.
+        </div>
+      ) : (
+        <div className="h-48 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={data} margin={{ left: 0, right: 16, top: 10, bottom: 0 }}>
+              <defs>
+                <linearGradient id="ethGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                  <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} />
+              <YAxis
+                tickFormatter={(v) => `${v} ETH`}
+                tick={{ fontSize: 11, fill: "#64748b" }}
+                width={60}
+              />
+              <Tooltip
+                formatter={(val: number) => [`${val} ETH`, "Cumulative Raised"]}
+                labelFormatter={(label, payload) =>
+                  payload?.[0]?.payload
+                    ? `Donation ${label} (${payload[0].payload.time})`
+                    : String(label)
+                }
+              />
+              <Area
+                type="monotone"
+                dataKey="cumulativeEth"
+                stroke="#059669"
+                strokeWidth={2.5}
+                fill="url(#ethGrad)"
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export function computeCampaignBreakdown(
+  raisedAmount: bigint,
+  disbursedAmount: bigint,
+  refundedAmount: bigint,
+  milestones: MilestoneData[]
+) {
+  const confirmedWei = milestones
+    .filter((m) => m.status === MilestoneStatus.Confirmed)
+    .reduce((acc, m) => acc + (m.disbursedAmount > 0n ? m.disbursedAmount : m.amount), 0n);
+
+  const disbursedPendingWei =
+    disbursedAmount > confirmedWei ? disbursedAmount - confirmedWei : 0n;
+
+  const escrowWei =
+    raisedAmount > disbursedAmount + refundedAmount
+      ? raisedAmount - disbursedAmount - refundedAmount
+      : 0n;
+
+  return { confirmedWei, disbursedPendingWei, escrowWei, refundedWei: refundedAmount };
+}

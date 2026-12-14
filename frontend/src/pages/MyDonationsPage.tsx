@@ -1,0 +1,459 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  ArrowRight,
+  Bell,
+  CheckCircle2,
+  Compass,
+  RotateCcw,
+  Vote,
+  Wallet,
+} from "lucide-react";
+import { useWeb3 } from "../context/Web3Context";
+import {
+  fetchAllCampaigns,
+  fetchAllMilestonesByCampaign,
+} from "../services/contractService";
+import {
+  CAMPAIGN_STATUS_META,
+  CampaignData,
+  CampaignStatus,
+  DonationData,
+  MILESTONE_STATUS_META,
+  MilestoneData,
+  MilestoneStatus,
+  getCampaignStatusLabel,
+} from "../types/charity";
+import { formatEth } from "../utils/format";
+import { computeDonorAccountPosition } from "../utils/accounting";
+import { SegmentedProgressBar } from "../components/SegmentedProgressBar";
+import { DonationPassportCard } from "../components/DonationPassportCard";
+
+interface SupportedCampaignEntry {
+  campaign: CampaignData;
+  milestones: MilestoneData[];
+  myContribution: bigint;
+  myRefundable: bigint;
+  claimedRefund: boolean;
+  votingWeightPct: number;
+  pendingVotes: MilestoneData[];
+}
+
+export const MyDonationsPage: React.FC = () => {
+  const { account, readContract, isConnected, connectWallet, refreshTick } = useWeb3();
+
+  const [tab, setTab] = useState<"campaigns" | "receipts">("campaigns");
+  const [supported, setSupported] = useState<SupportedCampaignEntry[]>([]);
+  const [myDonations, setMyDonations] = useState<DonationData[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      if (!readContract || !account) {
+        setSupported([]);
+        setMyDonations([]);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      try {
+        const [allCampaigns, rawMyDonations] = await Promise.all([
+          fetchAllCampaigns(readContract),
+          readContract.getDonorDonations(account),
+        ]);
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const mappedDonations: DonationData[] = rawMyDonations
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .map((d: any) => ({
+            donationId: Number(d.donationId),
+            campaignId: Number(d.campaignId),
+            donor: d.donor,
+            amount: BigInt(d.amount),
+            timestamp: Number(d.timestamp),
+            message: d.message,
+          }))
+          .reverse();
+
+        const contributedIds = new Set(mappedDonations.map((d) => d.campaignId));
+        const myCampaigns = allCampaigns.filter((c) => contributedIds.has(c.id));
+        const msMap = await fetchAllMilestonesByCampaign(readContract, myCampaigns);
+
+        const entries: SupportedCampaignEntry[] = await Promise.all(
+          myCampaigns.map(async (c) => {
+            const [contribRaw, refundableRaw, claimedRaw] = await Promise.all([
+              readContract.donorContributions(c.id, account),
+              readContract.getRefundableAmount(c.id, account),
+              readContract.hasClaimedRefund(c.id, account),
+            ]);
+            const myContribution = BigInt(contribRaw);
+            const myRefundable = BigInt(refundableRaw);
+            const claimedRefund = Boolean(claimedRaw);
+            const milestones = msMap[c.id] || [];
+
+            const votingMilestones = milestones.filter(
+              (m) =>
+                c.status === CampaignStatus.Active && m.status === MilestoneStatus.Voting
+            );
+            const voteStates = await Promise.all(
+              votingMilestones.map(async (m) => {
+                const [voted, snapWeight] = await Promise.all([
+                  readContract.hasVoted(c.id, m.id, m.voteRound, account),
+                  readContract.getSnapshotWeight(c.id, m.id, account),
+                ]);
+                return !voted && BigInt(snapWeight) > 0n;
+              })
+            );
+            const pendingVotes = votingMilestones.filter((_, i) => voteStates[i]);
+            const votingWeightPct =
+              c.raisedAmount > 0n
+                ? Number((myContribution * 10000n) / c.raisedAmount) / 100
+                : 0;
+
+            return {
+              campaign: c,
+              milestones,
+              myContribution,
+              myRefundable,
+              claimedRefund,
+              votingWeightPct,
+              pendingVotes,
+            };
+          })
+        );
+
+        if (!active) return;
+        setMyDonations(mappedDonations);
+        setSupported(entries);
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, [readContract, account, refreshTick]);
+
+  // B1 Fix: Accurate personal position using per-wallet `claimedRefund`
+  const personalStats = useMemo(() => {
+    let totalDonated = 0n;
+    let myDelivered = 0n;
+    let myInEscrow = 0n;
+    let myRefunded = 0n;
+    let actionCount = 0;
+
+    for (const item of supported) {
+      totalDonated += item.myContribution;
+      const pos = computeDonorAccountPosition(
+        item.campaign,
+        item.myContribution,
+        item.claimedRefund
+      );
+      myDelivered += pos.disbursed;
+      myInEscrow += pos.escrow;
+      myRefunded += pos.refunded;
+      actionCount += item.pendingVotes.length + (item.myRefundable > 0n ? 1 : 0);
+    }
+
+    return { totalDonated, myDelivered, myInEscrow, myRefunded, actionCount };
+  }, [supported]);
+
+  const campaignMap = useMemo(() => {
+    const map: Record<
+      number,
+      { campaign: CampaignData; milestones: MilestoneData[]; claimedRefund: boolean }
+    > = {};
+    supported.forEach((s) => {
+      map[s.campaign.id] = {
+        campaign: s.campaign,
+        milestones: s.milestones,
+        claimedRefund: s.claimedRefund,
+      };
+    });
+    return map;
+  }, [supported]);
+
+  if (!isConnected) {
+    return (
+      <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center space-y-3">
+        <h1 className="text-xl font-bold text-slate-900">Your Personal Giving Dashboard</h1>
+        <p className="text-sm text-slate-500 max-w-md mx-auto">
+          Connect your Donor wallet to track the real-time progress of campaigns you support,
+          vote on milestone releases, and view your donation receipts.
+        </p>
+        <button
+          onClick={connectWallet}
+          className="mt-2 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+        >
+          <Wallet className="h-4 w-4" /> Connect Wallet
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-2">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            My Contributions
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Track the exact status of your donations, upcoming milestone votes, and receipts.
+          </p>
+        </div>
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 self-start rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          <Compass className="h-3.5 w-3.5 text-emerald-600" />
+          Explore More Causes
+        </Link>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+          <div className="text-xs font-medium text-slate-500">My Total Donated</div>
+          <div className="mt-2 text-2xl font-bold text-slate-900">
+            {formatEth(personalStats.totalDonated)}{" "}
+            <span className="text-sm font-medium text-slate-400">ETH</span>
+          </div>
+          <div className="mt-1 text-[11px] text-slate-400">
+            {personalStats.myRefunded > 0n
+              ? `Refunded: ${formatEth(personalStats.myRefunded)} ETH`
+              : `Across ${supported.length} campaign${supported.length === 1 ? "" : "s"}`}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+          <div className="text-xs font-medium text-slate-500">Reached Recipients</div>
+          <div className="mt-2 text-2xl font-bold text-emerald-600">
+            {formatEth(personalStats.myDelivered)}{" "}
+            <span className="text-sm font-medium text-emerald-400">ETH</span>
+          </div>
+          <div className="mt-1 text-[11px] text-slate-400">Your share disbursed</div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+          <div className="text-xs font-medium text-slate-500">Protected in Escrow</div>
+          <div className="mt-2 text-2xl font-bold text-amber-600">
+            {formatEth(personalStats.myInEscrow)}{" "}
+            <span className="text-sm font-medium text-amber-400">ETH</span>
+          </div>
+          <div className="mt-1 text-[11px] text-slate-400">Awaiting milestone approval</div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+          <div className="text-xs font-medium text-slate-500">Action Required</div>
+          <div
+            className={`mt-2 text-2xl font-bold ${
+              personalStats.actionCount > 0 ? "text-indigo-600" : "text-slate-900"
+            }`}
+          >
+            {personalStats.actionCount}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-400">
+            {personalStats.actionCount > 0 ? "Open votes or refunds" : "All caught up"}
+          </div>
+        </div>
+      </div>
+
+      {personalStats.actionCount > 0 && (
+        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+            <Bell className="h-4 w-4 text-indigo-600" />
+            Needs Your Attention
+          </div>
+          <div className="space-y-2">
+            {supported.map((item) => (
+              <React.Fragment key={item.campaign.id}>
+                {item.pendingVotes.map((ms) => (
+                  <div
+                    key={`vote-${item.campaign.id}-${ms.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-indigo-100 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <Vote className="h-4 w-4 text-indigo-600 shrink-0" />
+                      <span>
+                        <strong>{item.campaign.title}</strong> — Milestone #{ms.id + 1} (
+                        {formatEth(ms.amount)} ETH) is awaiting your vote (
+                        <strong>{item.votingWeightPct.toFixed(1)}% weight</strong>).
+                      </span>
+                    </div>
+                    <Link
+                      to={`/campaign/${item.campaign.id}`}
+                      className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      Review &amp; Vote
+                    </Link>
+                  </div>
+                ))}
+                {item.myRefundable > 0n && (
+                  <div
+                    key={`refund-${item.campaign.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-rose-200 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <RotateCcw className="h-4 w-4 text-rose-600 shrink-0" />
+                      <span>
+                        <strong>{item.campaign.title}</strong> was cancelled/expired —{" "}
+                        <strong className="text-rose-700">
+                          {formatEth(item.myRefundable)} ETH
+                        </strong>{" "}
+                        is ready to claim back.
+                      </span>
+                    </div>
+                    <Link
+                      to={`/campaign/${item.campaign.id}`}
+                      className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                    >
+                      Claim Refund
+                    </Link>
+                  </div>
+                )}
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="border-b border-slate-200 flex items-center gap-6">
+        <button
+          onClick={() => setTab("campaigns")}
+          className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+            tab === "campaigns"
+              ? "border-emerald-600 text-emerald-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          Supported Campaigns ({supported.length})
+        </button>
+        <button
+          onClick={() => setTab("receipts")}
+          className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+            tab === "receipts"
+              ? "border-emerald-600 text-emerald-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          My Donation Receipts ({myDonations.length})
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="h-48 animate-pulse rounded-2xl bg-white border border-slate-200" />
+      ) : supported.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center space-y-3">
+          <p className="text-sm font-medium text-slate-600">
+            You haven&rsquo;t supported any charity campaigns yet.
+          </p>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          >
+            Explore Verified Campaigns
+          </Link>
+        </div>
+      ) : tab === "campaigns" ? (
+        <div className="space-y-4">
+          {supported.map((item) => {
+            const meta = CAMPAIGN_STATUS_META[item.campaign.status];
+            return (
+              <div
+                key={item.campaign.id}
+                className="rounded-2xl border border-slate-200/80 bg-white p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+                        {getCampaignStatusLabel(item.campaign)}
+                      </span>
+                      <span className="text-xs text-slate-400">{item.campaign.category}</span>
+                      {item.claimedRefund && (
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                          ✓ Refund Claimed
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="mt-1.5 text-base font-bold text-slate-900">
+                      {item.campaign.title}
+                    </h3>
+                  </div>
+
+                  <div className="text-right">
+                    <div className="text-xs text-slate-500">Your contribution</div>
+                    <div className="text-lg font-bold text-emerald-700">
+                      {formatEth(item.myContribution)} ETH
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {item.claimedRefund
+                        ? "Refunded back to wallet"
+                        : `${item.votingWeightPct.toFixed(1)}% voting power`}
+                    </div>
+                  </div>
+                </div>
+
+                <SegmentedProgressBar
+                  raisedAmount={item.campaign.raisedAmount}
+                  goalAmount={item.campaign.goalAmount}
+                  disbursedAmount={item.campaign.disbursedAmount}
+                  refundedAmount={item.campaign.refundedAmount}
+                  milestones={item.milestones}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                  <div className="flex flex-wrap gap-2">
+                    {item.milestones.map((ms) => {
+                      const mMeta = MILESTONE_STATUS_META[ms.status];
+                      return (
+                        <span
+                          key={ms.id}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${mMeta.badgeClass}`}
+                        >
+                          {ms.status === MilestoneStatus.Confirmed && (
+                            <CheckCircle2 className="h-3 w-3" />
+                          )}
+                          M{ms.id + 1}: {mMeta.label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <Link
+                    to={`/campaign/${item.campaign.id}`}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline"
+                  >
+                    Open Campaign <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {myDonations.map((donation) => {
+            const entry = campaignMap[donation.campaignId];
+            if (!entry) return null;
+            return (
+              <DonationPassportCard
+                key={donation.donationId}
+                donation={donation}
+                campaign={entry.campaign}
+                milestones={entry.milestones}
+                claimedRefund={entry.claimedRefund}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

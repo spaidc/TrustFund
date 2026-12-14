@@ -1,0 +1,902 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { ethers } from "ethers";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Flag,
+  PauseCircle,
+  PlayCircle,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  XCircle,
+} from "lucide-react";
+import { useWeb3 } from "../context/Web3Context";
+import {
+  fetchAllCampaigns,
+  fetchAllEntities,
+  fetchAllMilestonesByCampaign,
+  fetchVerifiers,
+} from "../services/contractService";
+import { uploadStructuredProof } from "../services/ipfsService";
+import {
+  ApplicationStatus,
+  CAMPAIGN_CATEGORIES,
+  CAMPAIGN_STATUS_META,
+  CampaignData,
+  CampaignStatus,
+  DueDiligenceProof,
+  ENTITY_TYPE_LABELS,
+  EntityType,
+  MilestoneData,
+  MilestoneStatus,
+  RegisteredEntityData,
+  getCampaignStatusLabel,
+} from "../types/charity";
+import { formatEth, parseContractError, shortAddress } from "../utils/format";
+import { FundLifecycleDonut } from "../components/CampaignCharts";
+import { ProposalAndScreeningDrawer } from "../components/StructuredProofViewer";
+
+type AdminTab = "campaigns" | "disputes" | "registry" | "verifiers";
+
+export const AdminPanelPage: React.FC = () => {
+  const {
+    readContract,
+    writeContract,
+    readRegistry,
+    writeRegistry,
+    isAdmin,
+    isVerifier,
+    isPaused,
+    refreshTick,
+    triggerRefresh,
+  } = useWeb3();
+
+  const [tab, setTab] = useState<AdminTab>("campaigns");
+  const [campaigns, setCampaigns] = useState<CampaignData[]>([]);
+  const [milestonesMap, setMilestonesMap] = useState<Record<number, MilestoneData[]>>({});
+  const [entities, setEntities] = useState<RegisteredEntityData[]>([]);
+  const [verifiers, setVerifiers] = useState<string[]>([]);
+
+  const [cancelReasons, setCancelReasons] = useState<Record<number, string>>({});
+  const [ddNotes, setDdNotes] = useState<Record<number, string>>({});
+  const [appRejectReasons, setAppRejectReasons] = useState<Record<string, string>>({});
+  const [flagNotes, setFlagNotes] = useState<Record<string, string>>({});
+
+  // Register new entity form
+  const [newRecWallet, setNewRecWallet] = useState("");
+  const [newRecName, setNewRecName] = useState("");
+  const [newRecCategory, setNewRecCategory] = useState<string>("Disaster Relief");
+  const [newRecType, setNewRecType] = useState<EntityType>(EntityType.Vendor);
+  const [newRecLegalRef, setNewRecLegalRef] = useState("");
+
+  // Add verifier form
+  const [newVerifierAddr, setNewVerifierAddr] = useState("");
+
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      if (!readContract || !readRegistry) return;
+      try {
+        const [list, entityList, verifierList] = await Promise.all([
+          fetchAllCampaigns(readContract),
+          fetchAllEntities(readRegistry),
+          fetchVerifiers(readRegistry),
+        ]);
+        const msMap = await fetchAllMilestonesByCampaign(readContract, list);
+        if (!active) return;
+        setCampaigns(list);
+        setMilestonesMap(msMap);
+        setEntities(entityList);
+        setVerifiers(verifierList);
+      } catch (err) {
+        console.error(err);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, [readContract, readRegistry, refreshTick]);
+
+  const exec = async (label: string, fn: () => Promise<{ wait: () => Promise<unknown> }>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const tx = await fn();
+      await tx.wait();
+      setNotice({ type: "success", text: `${label} succeeded on-chain.` });
+      triggerRefresh();
+    } catch (err) {
+      setNotice({ type: "error", text: parseContractError(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveCampaign = async (c: CampaignData) => {
+    if (!writeContract) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const ddPayload: DueDiligenceProof = {
+        type: "due_diligence",
+        reviewedBy: "TrustFund Platform Verifier",
+        checks: [
+          { label: "Organizer identity & proposal scope verified", passed: true },
+          { label: "All Vendors & Beneficiaries verified active in Registry", passed: true },
+          { label: "Independent Beneficiary assignment consent confirmed on-chain", passed: true },
+          { label: "Milestone budgets & execution timeline reviewed", passed: true },
+        ],
+        notes:
+          (ddNotes[c.id] || "").trim() ||
+          `Approved campaign #${c.id} after verifying partner entities and budget.`,
+      };
+      const uploaded = await uploadStructuredProof(`dd-campaign-${c.id}.json`, ddPayload);
+      const tx = await writeContract.approveCampaign(c.id, uploaded.cid, uploaded.sha256Hash);
+      await tx.wait();
+      setNotice({
+        type: "success",
+        text: `Campaign #${c.id} approved with Due-Diligence Proof (${uploaded.cid})!`,
+      });
+      triggerRefresh();
+    } catch (err) {
+      setNotice({ type: "error", text: parseContractError(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRegisterEntity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!writeRegistry) return;
+    if (!ethers.isAddress(newRecWallet.trim())) {
+      setNotice({ type: "error", text: "Invalid Ethereum wallet address." });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const kycPayload = {
+        type: "entity_kyc",
+        orgName: newRecName.trim(),
+        entityRole: ENTITY_TYPE_LABELS[newRecType],
+        registrationNumber: newRecLegalRef.trim() || "VERIFIED-BY-ADMIN",
+        verifiedAt: new Date().toISOString(),
+      };
+      const uploaded = await uploadStructuredProof(`kyc-${Date.now()}.json`, kycPayload);
+      const tx = await writeRegistry.registerEntity(
+        newRecWallet.trim(),
+        newRecName.trim(),
+        newRecCategory,
+        newRecType,
+        uploaded.cid,
+        uploaded.sha256Hash
+      );
+      await tx.wait();
+      setNotice({ type: "success", text: `Registered ${newRecName} in Verified Registry!` });
+      setNewRecWallet("");
+      setNewRecName("");
+      setNewRecLegalRef("");
+      triggerRefresh();
+    } catch (err) {
+      setNotice({ type: "error", text: parseContractError(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const platformMetrics = useMemo(() => {
+    let totalRaised = 0n;
+    let totalDisbursed = 0n;
+    let totalRefunded = 0n;
+    let totalConfirmed = 0n;
+
+    for (const c of campaigns) {
+      totalRaised += c.raisedAmount;
+      totalDisbursed += c.disbursedAmount;
+      totalRefunded += c.refundedAmount;
+      for (const m of milestonesMap[c.id] || []) {
+        if (m.status === MilestoneStatus.Confirmed) {
+          totalConfirmed += m.disbursedAmount > 0n ? m.disbursedAmount : m.amount;
+        }
+      }
+    }
+
+    const disbursedPending =
+      totalDisbursed > totalConfirmed ? totalDisbursed - totalConfirmed : 0n;
+    const totalEscrow =
+      totalRaised > totalDisbursed + totalRefunded
+        ? totalRaised - totalDisbursed - totalRefunded
+        : 0n;
+
+    return { totalRaised, totalDisbursed, totalRefunded, totalConfirmed, disbursedPending, totalEscrow };
+  }, [campaigns, milestonesMap]);
+
+  const pendingCampaigns = campaigns.filter((c) => c.status === CampaignStatus.Pending);
+  const activeCampaigns = campaigns.filter((c) => c.status === CampaignStatus.Active);
+  const pendingApplications = entities.filter(
+    (e) => e.applicationStatus === ApplicationStatus.Pending
+  );
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const disputeAlerts = useMemo(() => {
+    const list: Array<{ campaign: CampaignData; milestone: MilestoneData; kind: "flag" | "overdue" }> = [];
+    campaigns.forEach((c) => {
+      (milestonesMap[c.id] || []).forEach((m) => {
+        if (m.flagged) list.push({ campaign: c, milestone: m, kind: "flag" });
+        if (
+          m.status === MilestoneStatus.Disbursed &&
+          m.deliveryDeadline > 0 &&
+          nowSec > m.deliveryDeadline
+        ) {
+          list.push({ campaign: c, milestone: m, kind: "overdue" });
+        }
+      });
+    });
+    return list;
+  }, [campaigns, milestonesMap, nowSec]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-2">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Admin &amp; Verifier Dashboard
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Screen campaigns with structured proposals, resolve donor disputes, approve registry applications, and manage verifiers.
+          </p>
+        </div>
+
+        {isAdmin && writeContract && (
+          <button
+            disabled={busy}
+            onClick={() =>
+              exec(isPaused ? "Unpause Contract" : "Emergency Pause", () =>
+                isPaused ? writeContract.unpause() : writeContract.pause()
+              )
+            }
+            className={`inline-flex items-center gap-2 self-start rounded-xl px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
+              isPaused ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
+            }`}
+          >
+            {isPaused ? (
+              <>
+                <PlayCircle className="h-4 w-4" /> Resume Protocol
+              </>
+            ) : (
+              <>
+                <PauseCircle className="h-4 w-4" /> Emergency Pause
+              </>
+            )}
+          </button>
+        )}
+      </div>
+
+      {!isVerifier && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          Switch to the <strong>Admin / Verifier</strong> account using the top-right menu to perform governance actions.
+        </div>
+      )}
+
+      {notice && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
+            notice.type === "success"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border-rose-200 bg-rose-50 text-rose-900"
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {/* Platform Treasury Overview */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <div className="lg:col-span-5 grid grid-cols-2 gap-4">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+            <span className="text-xs font-medium text-slate-500">Platform Total Raised</span>
+            <div className="mt-2 text-2xl font-bold text-slate-900">
+              {formatEth(platformMetrics.totalRaised)}{" "}
+              <span className="text-sm font-medium text-slate-400">ETH</span>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+            <span className="text-xs font-medium text-slate-500">Paid to Vendors</span>
+            <div className="mt-2 text-2xl font-bold text-emerald-600">
+              {formatEth(platformMetrics.totalDisbursed)}{" "}
+              <span className="text-sm font-medium text-emerald-400">ETH</span>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+            <span className="text-xs font-medium text-slate-500">Locked in Escrow</span>
+            <div className="mt-2 text-2xl font-bold text-amber-600">
+              {formatEth(platformMetrics.totalEscrow)}{" "}
+              <span className="text-sm font-medium text-amber-400">ETH</span>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+            <span className="text-xs font-medium text-slate-500">Open Alerts / Apps</span>
+            <div className="mt-2 text-2xl font-bold text-purple-600">
+              {disputeAlerts.length + pendingApplications.length}
+            </div>
+          </div>
+        </div>
+        <div className="lg:col-span-7">
+          <FundLifecycleDonut
+            totalRaisedWei={platformMetrics.totalRaised}
+            confirmedWei={platformMetrics.totalConfirmed}
+            disbursedPendingWei={platformMetrics.disbursedPending}
+            escrowWei={platformMetrics.totalEscrow}
+            refundedWei={platformMetrics.totalRefunded}
+            title="Platform-Wide Fund Lifecycle Breakdown"
+          />
+        </div>
+      </section>
+
+      {/* 4 Clean Admin Tabs */}
+      <div className="border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
+        {[
+          { id: "campaigns" as AdminTab, label: `Campaigns (${pendingCampaigns.length} pending)` },
+          { id: "disputes" as AdminTab, label: `Alerts & Disputes (${disputeAlerts.length})` },
+          {
+            id: "registry" as AdminTab,
+            label: `Registry & Apps (${pendingApplications.length} new)`,
+          },
+          { id: "verifiers" as AdminTab, label: `Verifiers (${verifiers.length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`whitespace-nowrap pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+              tab === t.id
+                ? "border-emerald-600 text-emerald-700"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Campaign Screening (with Proposal JSON + Milestone Consent Status!) */}
+      {tab === "campaigns" && (
+        <div className="space-y-6">
+          <section className="space-y-3">
+            <h2 className="text-base font-bold text-slate-900">
+              Pending Verification Queue ({pendingCampaigns.length})
+            </h2>
+            {pendingCampaigns.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+                No pending campaigns awaiting review.
+              </div>
+            ) : (
+              pendingCampaigns.map((c) => {
+                const msList = milestonesMap[c.id] || [];
+                const allConsented = msList.every((m) => m.beneficiaryAccepted);
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-2xl border border-amber-200 bg-white p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                          #{c.id} &bull; {c.category}
+                        </span>
+                        <Link
+                          to={`/campaign/${c.id}`}
+                          className="mt-1 block text-base font-bold text-slate-900 hover:text-emerald-700"
+                        >
+                          {c.title}
+                        </Link>
+                        <p className="text-xs text-slate-500 mt-0.5">{c.description}</p>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-lg font-bold text-slate-900">
+                          {formatEth(c.goalAmount)} ETH
+                        </div>
+                        <div className="text-xs text-slate-500">{c.milestoneCount} milestone(s)</div>
+                      </div>
+                    </div>
+
+                    <ProposalAndScreeningDrawer proposalCID={c.metadataCID} dueDiligenceCID="" />
+
+                    {/* Milestone Vendor/Beneficiary + Consent Audit Table */}
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase text-slate-400">
+                        Milestones &amp; Beneficiary Consent Status
+                      </div>
+                      {msList.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <strong>
+                              M{m.id + 1}: {m.title}
+                            </strong>{" "}
+                            ({formatEth(m.amount)} ETH) &mdash; Vendor:{" "}
+                            <span className="font-medium">{m.vendorName}</span> &rarr; Beneficiary:{" "}
+                            <span className="font-medium">{m.beneficiaryName}</span>
+                          </div>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              m.beneficiaryAccepted
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {m.beneficiaryAccepted
+                              ? "✓ Beneficiary Consented"
+                              : "⏳ Awaiting Beneficiary Consent"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {isVerifier && writeContract && (
+                      <div className="space-y-2.5 pt-3 border-t border-slate-100">
+                        {!allConsented && (
+                          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                            Approval locked until every designated Beneficiary accepts assignment in their Portal.
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="Structured Due-Diligence screening notes (stored & hashed on-chain)..."
+                            value={ddNotes[c.id] || ""}
+                            onChange={(e) => setDdNotes({ ...ddNotes, [c.id]: e.target.value })}
+                            className="flex-1 min-w-[200px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                          />
+                          <button
+                            disabled={busy || !allConsented}
+                            onClick={() => handleApproveCampaign(c)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Publish
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="Rejection reason..."
+                            value={cancelReasons[c.id] || ""}
+                            onChange={(e) =>
+                              setCancelReasons({ ...cancelReasons, [c.id]: e.target.value })
+                            }
+                            className="flex-1 min-w-[200px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                          />
+                          <button
+                            disabled={busy || !(cancelReasons[c.id] || "").trim()}
+                            onClick={() =>
+                              exec(`Reject Campaign #${c.id}`, () =>
+                                writeContract.cancelCampaign(c.id, cancelReasons[c.id].trim())
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                          >
+                            <XCircle className="h-3.5 w-3.5" /> Reject
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </section>
+
+          <section className="space-y-3">
+            <h2 className="text-base font-bold text-slate-900">
+              Active Campaigns Oversight ({activeCampaigns.length})
+            </h2>
+            {activeCampaigns.map((c) => {
+              const meta = CAMPAIGN_STATUS_META[c.status];
+              return (
+                <div
+                  key={c.id}
+                  className="rounded-2xl border border-slate-200/80 bg-white p-5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
+                      >
+                        {getCampaignStatusLabel(c)}
+                      </span>
+                      <Link
+                        to={`/campaign/${c.id}`}
+                        className="ml-2 text-sm font-bold text-slate-900 hover:text-emerald-700 inline-flex items-center gap-1"
+                      >
+                        #{c.id}: {c.title} <ArrowUpRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      Raised: <strong>{formatEth(c.raisedAmount)}</strong> /{" "}
+                      {formatEth(c.goalAmount)} ETH
+                    </div>
+                  </div>
+                  {isVerifier && writeContract && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                      <input
+                        type="text"
+                        placeholder="Compliance cancellation reason..."
+                        value={cancelReasons[c.id] || ""}
+                        onChange={(e) =>
+                          setCancelReasons({ ...cancelReasons, [c.id]: e.target.value })
+                        }
+                        className="flex-1 min-w-[200px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        disabled={busy || !(cancelReasons[c.id] || "").trim()}
+                        onClick={() =>
+                          exec(`Cancel Campaign #${c.id}`, () =>
+                            writeContract.cancelCampaign(c.id, cancelReasons[c.id].trim())
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle className="h-3.5 w-3.5" /> Cancel &amp; Refund
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: Alerts & Donor Disputes Queue */}
+      {tab === "disputes" && (
+        <div className="space-y-4">
+          {disputeAlerts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+              No active donor disputes or overdue delivery alerts.
+            </div>
+          ) : (
+            disputeAlerts.map(({ campaign, milestone, kind }) => {
+              const k = `${campaign.id}-${milestone.id}-${kind}`;
+              return (
+                <div
+                  key={k}
+                  className="rounded-2xl border border-rose-200 bg-white p-5 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
+                        {kind === "flag" ? (
+                          <>
+                            <Flag className="h-3 w-3" /> Donor Flagged Dispute
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="h-3 w-3" /> Delivery Overdue
+                          </>
+                        )}
+                      </span>
+                      <Link
+                        to={`/campaign/${campaign.id}`}
+                        className="mt-1.5 block text-base font-bold text-slate-900 hover:text-emerald-700"
+                      >
+                        {campaign.title} &mdash; Milestone #{milestone.id + 1}: {milestone.title}
+                      </Link>
+                      {kind === "flag" && (
+                        <p className="text-xs text-rose-800 mt-1">
+                          <strong>Flag Reason:</strong> {milestone.flagReason}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {kind === "flag" && isVerifier && writeContract && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                      <input
+                        type="text"
+                        placeholder="Resolution note..."
+                        value={flagNotes[k] || ""}
+                        onChange={(e) => setFlagNotes({ ...flagNotes, [k]: e.target.value })}
+                        className="flex-1 min-w-[200px] rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        disabled={busy || !(flagNotes[k] || "").trim()}
+                        onClick={() =>
+                          exec("Dismiss Dispute Flag", () =>
+                            writeContract.resolveFlag(
+                              campaign.id,
+                              milestone.id,
+                              true,
+                              flagNotes[k].trim()
+                            )
+                          )
+                        }
+                        className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        Dismiss Flag
+                      </button>
+                      <button
+                        disabled={busy || !(flagNotes[k] || "").trim()}
+                        onClick={() =>
+                          exec("Uphold Flag & Reject Milestone", () =>
+                            writeContract.resolveFlag(
+                              campaign.id,
+                              milestone.id,
+                              false,
+                              flagNotes[k].trim()
+                            )
+                          )
+                        }
+                        className="rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        Uphold &amp; Reject Milestone
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: Registry & Pending Self-Applications */}
+      {tab === "registry" && (
+        <div className="space-y-6">
+          {pendingApplications.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-base font-bold text-slate-900">
+                Pending Verification Applications ({pendingApplications.length})
+              </h2>
+              {pendingApplications.map((app) => (
+                <div
+                  key={app.wallet}
+                  className="rounded-2xl border border-indigo-200 bg-indigo-50/30 p-5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">{app.orgName}</span>
+                        <span className="rounded bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                          {ENTITY_TYPE_LABELS[app.entityType]}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {app.category} &bull; <span className="font-mono">{app.wallet}</span>
+                      </div>
+                    </div>
+                  </div>
+                  {isVerifier && writeRegistry && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-indigo-100">
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          exec(`Approve ${app.orgName}`, () =>
+                            writeRegistry.approveApplication(app.wallet)
+                          )
+                        }
+                        className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Approve Entity
+                      </button>
+                      <input
+                        type="text"
+                        placeholder="Rejection reason..."
+                        value={appRejectReasons[app.wallet] || ""}
+                        onChange={(e) =>
+                          setAppRejectReasons({
+                            ...appRejectReasons,
+                            [app.wallet]: e.target.value,
+                          })
+                        }
+                        className="flex-1 min-w-[180px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        disabled={busy || !(appRejectReasons[app.wallet] || "").trim()}
+                        onClick={() =>
+                          exec(`Reject ${app.orgName}`, () =>
+                            writeRegistry.rejectApplication(
+                              app.wallet,
+                              appRejectReasons[app.wallet].trim()
+                            )
+                          )
+                        }
+                        className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
+
+          {isVerifier && writeRegistry && (
+            <form
+              onSubmit={handleRegisterEntity}
+              className="rounded-2xl border border-slate-200/80 bg-white p-5 space-y-4"
+            >
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <UserPlus className="h-4 w-4 text-emerald-600" />
+                Direct Register Verified Vendor / Beneficiary
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Wallet Address (0x...)"
+                  value={newRecWallet}
+                  onChange={(e) => setNewRecWallet(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Official Organization / Supplier Name"
+                  value={newRecName}
+                  onChange={(e) => setNewRecName(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+                <select
+                  value={newRecType}
+                  onChange={(e) => setNewRecType(Number(e.target.value) as EntityType)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                >
+                  <option value={EntityType.Vendor}>Vendor (Supplier)</option>
+                  <option value={EntityType.Beneficiary}>Beneficiary (Receiver)</option>
+                  <option value={EntityType.Both}>Both</option>
+                </select>
+                <select
+                  value={newRecCategory}
+                  onChange={(e) => setNewRecCategory(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                >
+                  {CAMPAIGN_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Legal Registration ID / Tax Ref (stored in KYC JSON)"
+                  value={newRecLegalRef}
+                  onChange={(e) => setNewRecLegalRef(e.target.value)}
+                  className="sm:col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              >
+                Register Verified Entity
+              </button>
+            </form>
+          )}
+
+          <div className="space-y-3">
+            {entities
+              .filter((e) => e.applicationStatus !== ApplicationStatus.Pending)
+              .map((rec) => (
+                <div
+                  key={rec.wallet}
+                  className="rounded-2xl border border-slate-200/80 bg-white p-4 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShieldCheck
+                        className={`h-4 w-4 ${rec.active ? "text-emerald-600" : "text-slate-400"}`}
+                      />
+                      <span className="text-sm font-bold text-slate-900">{rec.orgName}</span>
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                        {ENTITY_TYPE_LABELS[rec.entityType]}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          rec.active ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+                        }`}
+                      >
+                        {rec.active ? "Active" : "Revoked / Inactive"}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {rec.category} &bull; <span className="font-mono">{rec.wallet}</span>
+                    </div>
+                  </div>
+
+                  {isVerifier && writeRegistry && rec.active && (
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        exec(`Revoke ${rec.orgName}`, () =>
+                          writeRegistry.revokeEntity(rec.wallet, "Revoked by compliance verifier")
+                        )
+                      }
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: Verifier Management */}
+      {tab === "verifiers" && (
+        <div className="space-y-4">
+          {isAdmin && writeRegistry && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!ethers.isAddress(newVerifierAddr.trim())) {
+                  setNotice({ type: "error", text: "Invalid Ethereum address." });
+                  return;
+                }
+                exec("Add Verifier", () => writeRegistry.addVerifier(newVerifierAddr.trim())).then(
+                  () => setNewVerifierAddr("")
+                );
+              }}
+              className="rounded-2xl border border-slate-200/80 bg-white p-5 flex flex-wrap gap-3 items-center"
+            >
+              <input
+                type="text"
+                required
+                placeholder="New Verifier Wallet Address (0x...)"
+                value={newVerifierAddr}
+                onChange={(e) => setNewVerifierAddr(e.target.value)}
+                className="flex-1 min-w-[240px] rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              >
+                Add Verifier
+              </button>
+            </form>
+          )}
+
+          <div className="space-y-2.5">
+            {verifiers.map((v) => (
+              <div
+                key={v}
+                className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-purple-600" />
+                  <span className="font-mono text-xs font-semibold text-slate-800">{v}</span>
+                </div>
+                {isAdmin && writeRegistry && verifiers.length > 1 && (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      exec(`Remove Verifier ${shortAddress(v)}`, () =>
+                        writeRegistry.removeVerifier(v)
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" /> Remove
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
