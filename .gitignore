@@ -21,9 +21,11 @@ frontend/dist/
 frontend/.vite/
 frontend/tsconfig.tsbuildinfo
 
-# Local demo proof runtime uploads
+# Local demo proof & runtime storage
 storage/proofs/*
 !storage/proofs/.gitkeep
+storage/index-cache.json
+storage/profiles.json
 
 # OS & IDE
 .DS_Store

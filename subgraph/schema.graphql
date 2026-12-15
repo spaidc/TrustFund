@@ -1,0 +1,66 @@
+type Campaign @entity {
+  id: ID!
+  organizer: Bytes!
+  title: String!
+  token: Bytes!
+  goalAmount: BigInt!
+  raisedAmount: BigInt!
+  disbursedAmount: BigInt!
+  status: String!
+  deadline: BigInt!
+  executionDeadline: BigInt!
+  milestoneCount: BigInt!
+  createdAt: BigInt!
+  donations: [Donation!]! @derivedFrom(field: "campaign")
+  milestones: [Milestone!]! @derivedFrom(field: "campaign")
+}
+
+type Milestone @entity {
+  id: ID!
+  campaign: Campaign!
+  milestoneIndex: BigInt!
+  requestedAmount: BigInt!
+  disbursedAmount: BigInt!
+  vendor: Bytes
+  beneficiary: Bytes
+  status: String!
+  requestProofCID: String
+  deliveryProofCID: String
+}
+
+type Donation @entity(immutable: true) {
+  id: ID!
+  campaign: Campaign!
+  donor: Bytes!
+  amount: BigInt!
+  message: String!
+  timestamp: BigInt!
+  txHash: Bytes!
+}
+
+type VoucherProgram @entity {
+  id: ID!
+  campaignId: BigInt!
+  sponsor: Bytes!
+  token: Bytes!
+  unitValue: BigInt!
+  maxSupply: BigInt!
+  redeemedCount: BigInt!
+  expiry: BigInt!
+  title: String!
+  redemptions: [VoucherRedemption!]! @derivedFrom(field: "program")
+}
+
+type VoucherRedemption @entity(immutable: true) {
+  id: ID!
+  program: VoucherProgram!
+  beneficiary: Bytes!
+  vendor: Bytes!
+  quantity: BigInt!
+  payoutAmount: BigInt!
+  receiptCID: String!
+  receiptHash: Bytes!
+  gaslessRelay: Boolean!
+  timestamp: BigInt!
+  txHash: Bytes!
+}

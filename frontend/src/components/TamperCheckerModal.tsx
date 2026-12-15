@@ -43,6 +43,8 @@ export const TamperCheckerModal: React.FC<TamperCheckerModalProps> = ({
   const [uploadedFileName, setUploadedFileName] = useState<string>("");
   const [computedHash, setComputedHash] = useState<string>("");
   const [previewText, setPreviewText] = useState<string>("");
+  const [storageMode, setStorageMode] = useState<"pinata-ipfs" | "local-shared-store" | null>(null);
+  const [uploadedBy, setUploadedBy] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<"idle" | "checking" | "verified" | "tampered">("idle");
   const [onChainVerified, setOnChainVerified] = useState<boolean | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -79,7 +81,9 @@ export const TamperCheckerModal: React.FC<TamperCheckerModalProps> = ({
     try {
       const result = await fetchAndHashProof(storedCID);
       if (result.textPreview) setPreviewText(result.textPreview);
-      await verifyDigest(result.sha256Hash, `Shared Proof Store (${storedCID})`);
+      setStorageMode(result.storageMode);
+      setUploadedBy(result.uploadedBy);
+      await verifyDigest(result.sha256Hash, `Proof Store (${storedCID})`);
     } catch (err) {
       setStatus("idle");
       setFetchError(err instanceof Error ? err.message : "Could not fetch stored proof.");
@@ -167,6 +171,26 @@ export const TamperCheckerModal: React.FC<TamperCheckerModalProps> = ({
               <span className="text-slate-500">CID: </span>
               <span className="font-mono font-semibold text-slate-800 break-all">{storedCID}</span>
             </div>
+            {storageMode && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <span
+                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                    storageMode === "pinata-ipfs"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-amber-200 bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  {storageMode === "pinata-ipfs"
+                    ? "Decentralized IPFS (Pinata)"
+                    : "Local Demo Proof Store (Centralized — set PINATA_JWT for IPFS)"}
+                </span>
+                {uploadedBy && (
+                  <span className="text-[10px] text-slate-500 font-mono">
+                    Uploader: {uploadedBy}
+                  </span>
+                )}
+              </div>
+            )}
             <div>
               <span className="text-slate-500">Anchored SHA-256 (bytes32): </span>
               <div className="mt-1 rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-slate-900 break-all">

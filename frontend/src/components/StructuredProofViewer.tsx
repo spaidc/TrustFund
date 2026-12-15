@@ -8,7 +8,10 @@ import {
   ProposalProof,
 } from "../types/charity";
 
-export const InvoiceProofCard: React.FC<{ cid: string }> = ({ cid }) => {
+export const InvoiceProofCard: React.FC<{ cid: string; assetSymbol?: string }> = ({
+  cid,
+  assetSymbol = "ETH",
+}) => {
   const [proof, setProof] = useState<InvoiceProof | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -50,7 +53,7 @@ export const InvoiceProofCard: React.FC<{ cid: string }> = ({ cid }) => {
               <tr>
                 <th className="px-2.5 py-1.5">Item</th>
                 <th className="px-2.5 py-1.5 text-right">Qty</th>
-                <th className="px-2.5 py-1.5 text-right">Unit (ETH)</th>
+                <th className="px-2.5 py-1.5 text-right">Unit ({assetSymbol})</th>
                 <th className="px-2.5 py-1.5 text-right">Subtotal</th>
               </tr>
             </thead>
@@ -63,7 +66,7 @@ export const InvoiceProofCard: React.FC<{ cid: string }> = ({ cid }) => {
                     {item.unitEth}
                   </td>
                   <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-slate-900">
-                    {item.subtotalEth} ETH
+                    {item.subtotalEth} {assetSymbol}
                   </td>
                 </tr>
               ))}
@@ -76,7 +79,9 @@ export const InvoiceProofCard: React.FC<{ cid: string }> = ({ cid }) => {
         {proof.savingsNote ? (
           <span className="text-emerald-700 font-medium">{proof.savingsNote}</span>
         ) : (
-          <span className="text-slate-500">Planned budget: {proof.plannedEth} ETH</span>
+          <span className="text-slate-500">
+            Planned budget: {proof.plannedEth} {assetSymbol}
+          </span>
         )}
         <div className="flex items-center gap-3">
           {proof.attachmentCid && (
@@ -90,7 +95,7 @@ export const InvoiceProofCard: React.FC<{ cid: string }> = ({ cid }) => {
             </a>
           )}
           <span className="font-bold text-slate-900">
-            Requested: {proof.requestedEth} ETH
+            Requested: {proof.requestedEth} {assetSymbol}
           </span>
         </div>
       </div>

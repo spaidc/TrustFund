@@ -16,7 +16,13 @@ import {
   Area,
 } from "recharts";
 import { DonationData, DonorShare, MilestoneData, MilestoneStatus } from "../types/charity";
-import { formatDateTime, shortAddress } from "../utils/format";
+import {
+  formatDateTime,
+  getAssetDecimals,
+  getAssetSymbol,
+  isTokenCampaign,
+  shortAddress,
+} from "../utils/format";
 
 interface FundLifecycleDonutProps {
   totalRaisedWei: bigint;
@@ -24,6 +30,7 @@ interface FundLifecycleDonutProps {
   disbursedPendingWei: bigint;
   escrowWei: bigint;
   refundedWei: bigint;
+  token?: string;
   title?: string;
 }
 
@@ -36,29 +43,33 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
   disbursedPendingWei,
   escrowWei,
   refundedWei,
+  token,
   title = "Fund Allocation & Escrow Status",
 }) => {
-  const totalEth = Number(ethers.formatEther(totalRaisedWei));
+  const dec = getAssetDecimals(token);
+  const symbol = getAssetSymbol(token);
+  const precision = isTokenCampaign(token) ? 2 : 4;
+  const totalAmount = Number(ethers.formatUnits(totalRaisedWei, dec));
 
   const slices = [
     {
       name: "Confirmed Delivered",
-      value: Number(ethers.formatEther(confirmedWei)),
+      value: Number(ethers.formatUnits(confirmedWei, dec)),
       color: "#10b981",
     },
     {
       name: "Disbursed (Pending Confirm)",
-      value: Number(ethers.formatEther(disbursedPendingWei)),
+      value: Number(ethers.formatUnits(disbursedPendingWei, dec)),
       color: "#0284c7",
     },
     {
       name: "Locked in Escrow",
-      value: Number(ethers.formatEther(escrowWei)),
+      value: Number(ethers.formatUnits(escrowWei, dec)),
       color: "#f59e0b",
     },
     {
       name: "Refunded to Donors",
-      value: Number(ethers.formatEther(refundedWei)),
+      value: Number(ethers.formatUnits(refundedWei, dec)),
       color: "#f43f5e",
     },
   ].filter((s) => s.value > 0);
@@ -68,11 +79,11 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
       <div className="mb-2 flex items-center justify-between">
         <div>
           <h3 className="text-sm font-bold text-slate-900">{title}</h3>
-          <p className="text-xs text-slate-500">Live breakdown of all on-chain ETH</p>
+          <p className="text-xs text-slate-500">Live breakdown of all on-chain {symbol}</p>
         </div>
       </div>
 
-      {totalEth === 0 ? (
+      {totalAmount === 0 ? (
         <div className="flex h-52 items-center justify-center text-sm text-slate-400">
           No donations recorded yet.
         </div>
@@ -96,21 +107,21 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
                   ))}
                 </Pie>
                 <Tooltip
-                  formatter={(value: number) => [`${value.toFixed(4)} ETH`, "Amount"]}
+                  formatter={(value: number) => [`${value.toFixed(precision)} ${symbol}`, "Amount"]}
                 />
               </PieChart>
             </ResponsiveContainer>
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
               <span className="text-[11px] font-medium text-slate-500">Total Raised</span>
               <span className="text-lg font-bold text-slate-900">
-                {totalEth.toFixed(2)} ETH
+                {totalAmount.toFixed(2)} {symbol}
               </span>
             </div>
           </div>
 
           <div className="space-y-2.5">
             {slices.map((s) => {
-              const pct = totalEth > 0 ? (s.value / totalEth) * 100 : 0;
+              const pct = totalAmount > 0 ? (s.value / totalAmount) * 100 : 0;
               return (
                 <div
                   key={s.name}
@@ -124,7 +135,7 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
                     <span className="font-medium text-slate-700">{s.name}</span>
                   </div>
                   <div className="text-right font-semibold text-slate-900">
-                    {s.value.toFixed(3)} ETH{" "}
+                    {s.value.toFixed(isTokenCampaign(token) ? 2 : 3)} {symbol}{" "}
                     <span className="text-slate-500">({pct.toFixed(1)}%)</span>
                   </div>
                 </div>
@@ -140,13 +151,26 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
 /**
  * Chart #3: Donor Contribution & Stake-Weighted Voting Power Chart
  */
-export const DonorVotingPowerChart: React.FC<{ donors: DonorShare[] }> = ({ donors }) => {
-  const data = donors.slice(0, 8).map((d) => ({
-    donor: shortAddress(d.address, 4),
-    fullAddress: d.address,
-    eth: Number(ethers.formatEther(d.amount)),
-    votingPower: d.percentage,
-  }));
+export const DonorVotingPowerChart: React.FC<{
+  donors: DonorShare[];
+  token?: string;
+  profiles?: Record<string, string>;
+}> = ({ donors, token, profiles = {} }) => {
+  const dec = getAssetDecimals(token);
+  const symbol = getAssetSymbol(token);
+  const precision = isTokenCampaign(token) ? 2 : 4;
+
+  const data = donors.slice(0, 8).map((d) => {
+    const uname = profiles[d.address.toLowerCase()];
+    const shortAddr = shortAddress(d.address, 4);
+    return {
+      donor: uname ? `${uname}` : shortAddr,
+      donorWithAddr: uname ? `${uname} (${shortAddr})` : shortAddr,
+      fullAddress: d.address,
+      amountNum: Number(ethers.formatUnits(d.amount, dec)),
+      votingPower: d.percentage,
+    };
+  });
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
@@ -177,12 +201,15 @@ export const DonorVotingPowerChart: React.FC<{ donors: DonorShare[] }> = ({ dono
               <YAxis
                 type="category"
                 dataKey="donor"
-                width={90}
-                tick={{ fontSize: 11, fill: "#334155", fontFamily: "monospace" }}
+                width={100}
+                tick={{ fontSize: 11, fill: "#334155" }}
               />
-              <Tooltip
-                formatter={(value: number, _name, item) => [
-                  `${value.toFixed(1)}% (${item.payload.eth.toFixed(4)} ETH)`,
+              <Tooltip<number, string>
+                labelFormatter={(label, payload) =>
+                  payload?.[0]?.payload?.donorWithAddr || String(label)
+                }
+                formatter={(value, _name, item) => [
+                  `${Number(value).toFixed(1)}% (${Number(item?.payload?.amountNum ?? 0).toFixed(precision)} ${symbol})`,
                   "Voting Weight",
                 ]}
               />
@@ -209,18 +236,24 @@ export const DonorVotingPowerChart: React.FC<{ donors: DonorShare[] }> = ({ dono
 /**
  * Chart #4: Cumulative Donations Over Time Area Chart
  */
-export const CumulativeDonationsChart: React.FC<{ donations: DonationData[] }> = ({
-  donations,
-}) => {
+export const CumulativeDonationsChart: React.FC<{
+  donations: DonationData[];
+  token?: string;
+}> = ({ donations, token }) => {
+  const dec = getAssetDecimals(token);
+  const symbol = getAssetSymbol(token);
+  const precision = isTokenCampaign(token) ? 2 : 4;
+
   const sorted = [...donations].sort((a, b) => a.timestamp - b.timestamp);
   let cumulative = 0;
   const data = sorted.map((d, idx) => {
-    cumulative += Number(ethers.formatEther(d.amount));
+    const gift = Number(ethers.formatUnits(d.amount, dec));
+    cumulative += gift;
     return {
       label: `#${d.donationId}`,
       time: formatDateTime(d.timestamp),
-      cumulativeEth: Number(cumulative.toFixed(4)),
-      giftEth: Number(ethers.formatEther(d.amount)),
+      cumulativeAmt: Number(cumulative.toFixed(precision)),
+      giftAmt: gift,
       step: idx + 1,
     };
   });
@@ -253,12 +286,12 @@ export const CumulativeDonationsChart: React.FC<{ donations: DonationData[] }> =
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
               <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} />
               <YAxis
-                tickFormatter={(v) => `${v} ETH`}
+                tickFormatter={(v) => `${v} ${symbol}`}
                 tick={{ fontSize: 11, fill: "#64748b" }}
-                width={60}
+                width={72}
               />
               <Tooltip
-                formatter={(val: number) => [`${val} ETH`, "Cumulative Raised"]}
+                formatter={(val: number) => [`${val} ${symbol}`, "Cumulative Raised"]}
                 labelFormatter={(label, payload) =>
                   payload?.[0]?.payload
                     ? `Donation ${label} (${payload[0].payload.time})`
@@ -267,7 +300,7 @@ export const CumulativeDonationsChart: React.FC<{ donations: DonationData[] }> =
               />
               <Area
                 type="monotone"
-                dataKey="cumulativeEth"
+                dataKey="cumulativeAmt"
                 stroke="#059669"
                 strokeWidth={2.5}
                 fill="url(#ethGrad)"

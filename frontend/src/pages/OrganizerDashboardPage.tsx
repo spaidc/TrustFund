@@ -13,7 +13,12 @@ import {
   MilestoneData,
   MilestoneStatus,
 } from "../types/charity";
-import { formatEth } from "../utils/format";
+import {
+  formatAsset,
+  formatEth,
+  getAssetSymbol,
+  isTokenCampaign,
+} from "../utils/format";
 import { SegmentedProgressBar } from "../components/SegmentedProgressBar";
 
 export const OrganizerDashboardPage: React.FC = () => {
@@ -54,8 +59,10 @@ export const OrganizerDashboardPage: React.FC = () => {
   }, [readContract, account, refreshTick]);
 
   const stats = useMemo(() => {
-    let totalRaised = 0n;
-    let totalDisbursed = 0n;
+    let totalRaisedEth = 0n;
+    let totalDisbursedEth = 0n;
+    let totalRaisedUsdc = 0n;
+    let totalDisbursedUsdc = 0n;
     let pendingReview = 0;
     const actionItems: Array<{
       campaign: CampaignData;
@@ -64,8 +71,13 @@ export const OrganizerDashboardPage: React.FC = () => {
     }> = [];
 
     for (const c of myCampaigns) {
-      totalRaised += c.raisedAmount;
-      totalDisbursed += c.disbursedAmount;
+      if (isTokenCampaign(c.token)) {
+        totalRaisedUsdc += c.raisedAmount;
+        totalDisbursedUsdc += c.disbursedAmount;
+      } else {
+        totalRaisedEth += c.raisedAmount;
+        totalDisbursedEth += c.disbursedAmount;
+      }
       if (c.status === CampaignStatus.Pending) pendingReview++;
 
       if (c.status === CampaignStatus.Active) {
@@ -98,8 +110,17 @@ export const OrganizerDashboardPage: React.FC = () => {
       }
     }
 
-    return { totalRaised, totalDisbursed, pendingReview, actionItems };
+    return {
+      totalRaisedEth,
+      totalDisbursedEth,
+      totalRaisedUsdc,
+      totalDisbursedUsdc,
+      pendingReview,
+      actionItems,
+    };
   }, [myCampaigns, milestonesMap]);
+
+  const fmtUsdc = (v: bigint) => formatAsset(v, "0x0000000000000000000000000000000000000001");
 
   if (!isConnected) {
     return (
@@ -143,17 +164,27 @@ export const OrganizerDashboardPage: React.FC = () => {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Raised by My Org</div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
-            {formatEth(stats.totalRaised)}{" "}
+            {formatEth(stats.totalRaisedEth)}{" "}
             <span className="text-sm font-medium text-slate-400">ETH</span>
           </div>
+          {stats.totalRaisedUsdc > 0n && (
+            <div className="mt-0.5 text-xs font-bold text-sky-700">
+              + {fmtUsdc(stats.totalRaisedUsdc)} USDC
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Sent to Recipients</div>
           <div className="mt-2 text-2xl font-bold text-emerald-600">
-            {formatEth(stats.totalDisbursed)}{" "}
+            {formatEth(stats.totalDisbursedEth)}{" "}
             <span className="text-sm font-medium text-emerald-400">ETH</span>
           </div>
+          {stats.totalDisbursedUsdc > 0n && (
+            <div className="mt-0.5 text-xs font-bold text-emerald-700">
+              + {fmtUsdc(stats.totalDisbursedUsdc)} USDC
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
@@ -192,7 +223,8 @@ export const OrganizerDashboardPage: React.FC = () => {
                   )}
                   <span>
                     <strong>{campaign.title}</strong> — Milestone #{milestone.id + 1} (
-                    {formatEth(milestone.amount)} ETH to {milestone.recipientName}){" "}
+                    {formatAsset(milestone.amount, campaign.token)}{" "}
+                    {getAssetSymbol(campaign.token)} to {milestone.recipientName}){" "}
                     {type === "release"
                       ? "is approved by donors and ready to disburse!"
                       : "has sufficient escrow funds — submit invoice to open voting."}
@@ -268,6 +300,7 @@ export const OrganizerDashboardPage: React.FC = () => {
                   disbursedAmount={c.disbursedAmount}
                   refundedAmount={c.refundedAmount}
                   milestones={msList}
+                  token={c.token}
                 />
               </div>
             );

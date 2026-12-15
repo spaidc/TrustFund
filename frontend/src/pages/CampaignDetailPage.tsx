@@ -21,11 +21,18 @@ import {
   ThumbsUp,
   Trash2,
   Upload,
+  User,
+  Users,
   Wallet,
   ExternalLink,
 } from "lucide-react";
-import { useWeb3 } from "../context/Web3Context";
-import { fetchCampaignBundle } from "../services/contractService";
+import { useWeb3, LOCAL_DEMO_ACCOUNTS } from "../context/Web3Context";
+import {
+  DELIVERY_EIP712_TYPES,
+  INVOICE_EIP712_TYPES,
+  fetchCampaignBundle,
+  getEip712Domain,
+} from "../services/contractService";
 import { uploadProofFile, uploadStructuredProof } from "../services/ipfsService";
 import {
   CAMPAIGN_STATUS_META,
@@ -39,10 +46,14 @@ import {
   getCampaignStatusLabel,
 } from "../types/charity";
 import {
+  formatAsset,
   formatDateTime,
-  formatEth,
   formatTimeRemaining,
+  getAssetDecimals,
+  getAssetSymbol,
   getExplorerTxUrl,
+  isTokenCampaign,
+  parseAssetAmount,
   parseContractError,
   shortAddress,
 } from "../utils/format";
@@ -75,15 +86,23 @@ export const CampaignDetailPage: React.FC = () => {
   const {
     account,
     chainId,
+    walletMode,
     provider,
     readContract,
     writeContract,
+    readUsdc,
+    writeUsdc,
     contractAddress,
     isConnected,
     isVerifier,
+    isInvoiceVerifier,
     connectWallet,
     refreshTick,
     triggerRefresh,
+    userProfiles,
+    myUsername,
+    getDisplayName,
+    updateMyUsername,
   } = useWeb3();
 
   const [activeTab, setActiveTab] = useState<DetailTab>("milestones");
@@ -101,8 +120,10 @@ export const CampaignDetailPage: React.FC = () => {
 
   const [donateEth, setDonateEth] = useState<string>("0.2");
   const [donateMessage, setDonateMessage] = useState<string>("");
+  const [donorNicknameInput, setDonorNicknameInput] = useState<string>("");
+  const [myUsdcBalance, setMyUsdcBalance] = useState<bigint>(0n);
 
-  // Structured Invoice Request Form (Actual Requested Amount <= Cap!)
+  // Structured Invoice Request Form (Actual Requested Amount <= Cap + Vendor EIP-712 Sig!)
   const [activeRequestMsId, setActiveRequestMsId] = useState<number | null>(null);
   const [requestedEth, setRequestedEth] = useState<string>("");
   const [invoiceNumber, setInvoiceNumber] = useState<string>("INV-2026-NEW");
@@ -110,6 +131,9 @@ export const CampaignDetailPage: React.FC = () => {
     { description: "Relief Supplies / Materials", qty: 100, unitEth: "0.003", subtotalEth: "0.30" },
   ]);
   const [invoiceAttachment, setInvoiceAttachment] = useState<File | null>(null);
+  const [vendorSigInput, setVendorSigInput] = useState<string>("");
+  const [vendorSigDeadlineInput, setVendorSigDeadlineInput] = useState<string>("");
+  const [stagedProof, setStagedProof] = useState<{ cid: string; hash: string } | null>(null);
 
   // Donor Flag Milestone inline form
   const [flaggingMsId, setFlaggingMsId] = useState<number | null>(null);
@@ -144,13 +168,14 @@ export const CampaignDetailPage: React.FC = () => {
         setBundle(data);
 
         if (account) {
-          const [contrib, refundable, claimed, votedCancel, cancelWeight] =
+          const [contrib, refundable, claimed, votedCancel, cancelWeight, usdcBal] =
             await Promise.all([
               readContract.donorContributions(campaignId, account),
               readContract.getRefundableAmount(campaignId, account),
               readContract.hasClaimedRefund(campaignId, account),
               readContract.hasVotedToCancel(campaignId, account),
               readContract.getEligibleCancelWeight(campaignId, account),
+              readUsdc ? readUsdc.balanceOf(account).catch(() => 0n) : Promise.resolve(0n),
             ]);
           const voteChecks = await Promise.all(
             data.milestones.map((m) =>
@@ -168,6 +193,10 @@ export const CampaignDetailPage: React.FC = () => {
           setMyClaimedRefund(Boolean(claimed));
           setHasVotedCancel(Boolean(votedCancel));
           setMyEligibleCancelWeight(BigInt(cancelWeight));
+          setMyUsdcBalance(BigInt(usdcBal));
+          if (isTokenCampaign(data.campaign.token)) {
+            setDonateEth((prev) => (prev === "0.2" ? "100" : prev));
+          }
           const map: Record<number, boolean> = {};
           const sMap: Record<number, bigint> = {};
           data.milestones.forEach((m, idx) => {
@@ -196,7 +225,7 @@ export const CampaignDetailPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [readContract, provider, campaignId, account, refreshTick]);
+  }, [readContract, readUsdc, provider, campaignId, account, refreshTick]);
 
   const runTx = async (
     actionLabel: string,
@@ -223,7 +252,47 @@ export const CampaignDetailPage: React.FC = () => {
 
   const handleDonate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!writeContract) return;
+    if (!writeContract || !bundle) return;
+
+    // If donor typed a display name / nickname inline, save it first (non-blocking if user declines sign)
+    if (donorNicknameInput.trim() && donorNicknameInput.trim() !== (myUsername || "")) {
+      try {
+        await updateMyUsername(donorNicknameInput.trim());
+        setDonorNicknameInput("");
+      } catch {
+        // Continue donation even if profile signature was declined
+      }
+    }
+
+    const isUsdc = isTokenCampaign(bundle.campaign.token);
+    if (isUsdc) {
+      if (!writeUsdc || !contractAddress) return;
+      const amt = parseAssetAmount(donateEth, bundle.campaign.token);
+      setTxBusy(true);
+      setTxNotice(null);
+      try {
+        const allowance: bigint = await writeUsdc.allowance(account, contractAddress);
+        if (allowance < amt) {
+          const appTx = await writeUsdc.approve(contractAddress, amt);
+          await appTx.wait();
+        }
+        const tx = await writeContract.donateToken(campaignId, amt, donateMessage.trim());
+        await tx.wait();
+        setTxNotice({
+          type: "success",
+          message: `USDC Donation (${donateEth} USDC) confirmed.`,
+          txHash: tx.hash,
+        });
+        setDonateMessage("");
+        triggerRefresh();
+      } catch (err) {
+        setTxNotice({ type: "error", message: parseContractError(err) });
+      } finally {
+        setTxBusy(false);
+      }
+      return;
+    }
+
     await runTx("Donation", () =>
       writeContract.donate(campaignId, donateMessage.trim(), {
         value: ethers.parseEther(donateEth),
@@ -232,59 +301,137 @@ export const CampaignDetailPage: React.FC = () => {
     setDonateMessage("");
   };
 
-  const handleRequestRelease = async (ms: MilestoneData) => {
-    if (!writeContract) return;
+  const buildAndUploadInvoiceProof = async (ms: MilestoneData) => {
+    let attachmentCid: string | undefined;
+    let attachmentName: string | undefined;
+    if (invoiceAttachment) {
+      const upFile = await uploadProofFile(invoiceAttachment);
+      attachmentCid = upFile.cid;
+      attachmentName = upFile.fileName;
+    }
+
+    const tokenAddr = bundle?.campaign.token;
+    const tokenSym = getAssetSymbol(tokenAddr);
+    const reqWei = parseAssetAmount(requestedEth, tokenAddr);
+    const plannedEth = ethers.formatUnits(ms.amount, getAssetDecimals(tokenAddr));
+    const savedWei = ms.amount > reqWei ? ms.amount - reqWei : 0n;
+
+    const invoicePayload: InvoiceProof = {
+      type: "invoice",
+      invoiceNumber: invoiceNumber.trim() || `INV-C${campaignId}-M${ms.id + 1}`,
+      vendor: ms.vendorName,
+      beneficiary: ms.beneficiaryName,
+      requestedEth,
+      plannedEth,
+      savingsNote:
+        savedWei > 0n
+          ? `Saved ${formatAsset(savedWei, tokenAddr)} ${tokenSym} under planned budget — kept in escrow for donors!`
+          : undefined,
+      lineItems: invoiceItems.filter((l) => l.description.trim().length > 0),
+      attachmentCid,
+      attachmentName,
+    };
+
+    const uploaded = await uploadStructuredProof(
+      `invoice-c${campaignId}-m${ms.id + 1}.json`,
+      invoicePayload
+    );
+    return { reqWei, cid: uploaded.cid, hash: uploaded.sha256Hash };
+  };
+
+  const handleLocalVendorSignInvoice = async (ms: MilestoneData) => {
+    if (!contractAddress || !provider) return;
     setTxBusy(true);
     setTxNotice(null);
     try {
-      let attachmentCid: string | undefined;
-      let attachmentName: string | undefined;
-      if (invoiceAttachment) {
-        const upFile = await uploadProofFile(invoiceAttachment);
-        attachmentCid = upFile.cid;
-        attachmentName = upFile.fileName;
+      const { reqWei, cid, hash } = await buildAndUploadInvoiceProof(ms);
+      setStagedProof({ cid, hash });
+
+      const demoVendor = LOCAL_DEMO_ACCOUNTS.find(
+        (a) => a.address.toLowerCase() === ms.vendor.toLowerCase()
+      );
+      if (!demoVendor) {
+        setTxNotice({
+          type: "error",
+          message:
+            "Vendor is not a local Hardhat demo account. Ask the Vendor to sign EIP-712 InvoiceClaim in the Vendor Portal and paste the signature below.",
+        });
+        return;
       }
 
-      const reqWei = ethers.parseEther(requestedEth);
-      const plannedEth = ethers.formatEther(ms.amount);
-      const savedWei = ms.amount > reqWei ? ms.amount - reqWei : 0n;
-
-      const invoicePayload: InvoiceProof = {
-        type: "invoice",
-        invoiceNumber: invoiceNumber.trim() || `INV-C${campaignId}-M${ms.id + 1}`,
-        vendor: ms.vendorName,
-        beneficiary: ms.beneficiaryName,
-        requestedEth,
-        plannedEth,
-        savingsNote:
-          savedWei > 0n
-            ? `Saved ${formatEth(savedWei)} ETH under planned budget — kept in escrow for donors!`
-            : undefined,
-        lineItems: invoiceItems.filter((l) => l.description.trim().length > 0),
-        attachmentCid,
-        attachmentName,
-      };
-
-      const uploaded = await uploadStructuredProof(
-        `invoice-c${campaignId}-m${ms.id + 1}.json`,
-        invoicePayload
+      const rpc = new ethers.JsonRpcProvider(
+        (import.meta.env.VITE_DEFAULT_RPC_URL as string) || "http://127.0.0.1:8545"
       );
+      const vendorSigner = await rpc.getSigner(demoVendor.index);
+      const latestBlock = await rpc.getBlock("latest");
+      const deadline = BigInt((latestBlock?.timestamp ?? Math.floor(Date.now() / 1000)) + 3600);
+      const sig = await vendorSigner.signTypedData(
+        getEip712Domain(chainId, contractAddress),
+        INVOICE_EIP712_TYPES,
+        {
+          campaignId: BigInt(campaignId),
+          milestoneId: BigInt(ms.id),
+          voteRound: BigInt(ms.voteRound),
+          requestedAmount: reqWei,
+          vendor: ms.vendor,
+          beneficiary: ms.beneficiary,
+          proofHash: hash,
+          deadline,
+        }
+      );
+      setVendorSigInput(sig);
+      setVendorSigDeadlineInput(deadline.toString());
+      setTxNotice({
+        type: "success",
+        message: `Vendor (${ms.vendorName}) signed EIP-712 InvoiceClaim! Proof hash ${shortAddress(hash, 6)} ready to submit.`,
+      });
+    } catch (err) {
+      setTxNotice({ type: "error", message: parseContractError(err) });
+    } finally {
+      setTxBusy(false);
+    }
+  };
+
+  const handleRequestRelease = async (ms: MilestoneData) => {
+    if (!writeContract || !contractAddress) return;
+    setTxBusy(true);
+    setTxNotice(null);
+    try {
+      const reqWei = parseAssetAmount(requestedEth, bundle?.campaign.token);
+      const proof = stagedProof ?? (await buildAndUploadInvoiceProof(ms));
+      const sig = vendorSigInput.trim();
+      const sigDeadline = BigInt(vendorSigDeadlineInput.trim() || "0");
+      if (!sig || sigDeadline === 0n) {
+        setTxNotice({
+          type: "error",
+          message:
+            "Vendor EIP-712 signature & deadline are required. Click 'Sign as Vendor (Local Demo)' or paste the Vendor's signed EIP-712 authorization.",
+        });
+        setTxBusy(false);
+        return;
+      }
 
       const tx = await writeContract.requestMilestoneRelease(
         campaignId,
         ms.id,
         reqWei,
-        uploaded.cid,
-        uploaded.sha256Hash
+        proof.cid,
+        proof.hash,
+        sigDeadline,
+        sig
       );
       await tx.wait();
+      const tokenSym = getAssetSymbol(bundle?.campaign.token);
       setTxNotice({
         type: "success",
-        message: `Milestone #${ms.id + 1} opened for donor voting (${requestedEth} ETH requested).`,
+        message: `Milestone #${ms.id + 1} opened for donor voting (${requestedEth} ${tokenSym}, Vendor EIP-712 verified).`,
         txHash: tx.hash,
       });
       setActiveRequestMsId(null);
       setInvoiceAttachment(null);
+      setVendorSigInput("");
+      setVendorSigDeadlineInput("");
+      setStagedProof(null);
       triggerRefresh();
     } catch (err) {
       setTxNotice({ type: "error", message: parseContractError(err) });
@@ -292,6 +439,7 @@ export const CampaignDetailPage: React.FC = () => {
       setTxBusy(false);
     }
   };
+  void DELIVERY_EIP712_TYPES;
 
   const handleCopyTx = async (hash: string) => {
     try {
@@ -323,7 +471,11 @@ export const CampaignDetailPage: React.FC = () => {
     );
   }
 
-  const { campaign, milestones, donations, donors, events } = bundle;
+  const { campaign, campaignMeta, milestones, donations, donors, events } = bundle;
+  const isUsdc = isTokenCampaign(campaign.token);
+  const assetSymbol = getAssetSymbol(campaign.token);
+  const assetDecimals = getAssetDecimals(campaign.token);
+  const fmtAmt = (v: bigint) => formatAsset(v, campaign.token);
   const statusMeta = CAMPAIGN_STATUS_META[campaign.status];
   const remainingNeeded =
     campaign.goalAmount > campaign.raisedAmount
@@ -493,7 +645,102 @@ export const CampaignDetailPage: React.FC = () => {
             disbursedAmount={campaign.disbursedAmount}
             refundedAmount={campaign.refundedAmount}
             milestones={milestones}
+            token={campaign.token}
           />
+
+          {/* P2 N7 Governance Snapshot & Anti-Whale Cap Banner */}
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {isUsdc && (
+              <span className="rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 font-semibold text-sky-800">
+                USDC Stablecoin Escrow (0 FX Volatility)
+              </span>
+            )}
+            {campaignMeta && campaignMeta.goalReachedDonationId > 0 ? (
+              <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-800">
+                Governance Snapshot Locked at Goal (Donation #{campaignMeta.goalReachedDonationId}) — Anti-Dilution Active
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 font-medium text-slate-600">
+                Governance Snapshot Locks Permanently at 100% Goal
+              </span>
+            )}
+            {campaignMeta && campaignMeta.goalReachedDonorCount >= 4 && (
+              <span className="rounded-full bg-purple-50 border border-purple-200 px-2.5 py-0.5 font-semibold text-purple-800">
+                35% Anti-Whale Vote Cap Active
+              </span>
+            )}
+          </div>
+
+          {/* Campaign Supporters (Username + Wallet Address) */}
+          {donors.length > 0 && (
+            <div className="border-t border-slate-100 pt-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <Users className="h-3.5 w-3.5 text-emerald-600" />
+                  Campaign Supporters ({donors.length})
+                </h3>
+                <span className="text-[11px] text-slate-400">
+                  Username &amp; verified wallet address
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {donors.slice(0, 8).map((d) => {
+                  const displayName = getDisplayName(d.address);
+                  const isMe =
+                    Boolean(account) && account!.toLowerCase() === d.address.toLowerCase();
+                  const latestNote = [...donations]
+                    .reverse()
+                    .find(
+                      (tx) =>
+                        tx.donor.toLowerCase() === d.address.toLowerCase() &&
+                        tx.message.trim().length > 0
+                    )?.message;
+                  return (
+                    <div
+                      key={d.address}
+                      className={`flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                        isMe
+                          ? "border-emerald-200 bg-emerald-50/60"
+                          : "border-slate-200/80 bg-slate-50/60"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-slate-900 truncate">
+                            {displayName || "Anonymous Donor"}
+                          </span>
+                          {isMe && (
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              You
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className="font-mono text-[11px] text-slate-500"
+                          title={d.address}
+                        >
+                          {shortAddress(d.address, 6)}
+                        </div>
+                        {latestNote && (
+                          <p className="mt-0.5 text-[11px] italic text-slate-500 truncate">
+                            &ldquo;{latestNote}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-bold text-slate-900">
+                          {fmtAmt(d.amount)} {assetSymbol}
+                        </div>
+                        <div className="text-[10px] font-semibold text-emerald-700">
+                          {d.percentage.toFixed(1)}% vote
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Sidebar */}
@@ -515,7 +762,10 @@ export const CampaignDetailPage: React.FC = () => {
                   </div>
                   <p className="text-xs text-slate-500">
                     Escrow available:{" "}
-                    <strong className="text-slate-800">{formatEth(availableEscrow)} ETH</strong>.
+                    <strong className="text-slate-800">
+                      {fmtAmt(availableEscrow)} {assetSymbol}
+                    </strong>
+                    .
                   </p>
                   {campaign.status === CampaignStatus.Active &&
                     !goalMet &&
@@ -575,7 +825,7 @@ export const CampaignDetailPage: React.FC = () => {
                   Refund Claimed
                 </div>
                 <div className="text-xl font-bold text-emerald-900">
-                  {formatEth(myPosition.refunded)} ETH
+                  {fmtAmt(myPosition.refunded)} {assetSymbol}
                 </div>
                 <p className="text-xs text-emerald-800/80">
                   Your proportional share has been returned to your wallet.
@@ -587,17 +837,22 @@ export const CampaignDetailPage: React.FC = () => {
                   <div className="flex items-center gap-1.5 text-xs font-bold text-rose-800">
                     <RotateCcw className="h-4 w-4" />
                     {campaign.status === CampaignStatus.Completed
-                      ? "Unspent Savings Refund Available"
+                      ? "Unspent Savings & Surplus Refund Available"
                       : "Escrow Refund Available"}
                   </div>
                   <div className="mt-1.5 text-2xl font-bold text-rose-700">
-                    {formatEth(myRefundable)} ETH
+                    {fmtAmt(myRefundable)} {assetSymbol}
                   </div>
                   <p className="mt-1 text-xs text-rose-700/80">
                     {campaign.status === CampaignStatus.Completed
-                      ? "Invoices came in under budget! Claim your share of unspent ETH."
+                      ? `Milestones came in under budget or campaign was overfunded. Claim your proportional share of excess ${assetSymbol}.`
                       : "Withdraw your proportional share directly from escrow."}
                   </p>
+                  {campaignMeta && campaignMeta.refundDeadline > 0 && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-rose-800">
+                      90-Day Refund Window closes: {formatDateTime(campaignMeta.refundDeadline)}
+                    </p>
+                  )}
                 </div>
                 <button
                   onClick={() => runTx("Refund", () => writeContract!.claimRefund(campaignId))}
@@ -610,32 +865,56 @@ export const CampaignDetailPage: React.FC = () => {
             ) : canAcceptDonations ? (
               <form onSubmit={handleDonate} className="space-y-3.5">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">Support This Campaign</h2>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Support This Campaign ({assetSymbol})
+                  </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
                     {remainingNeeded > 0n
-                      ? `${formatEth(remainingNeeded)} ETH to reach 100% goal`
-                      : "100% goal met! Stretch donations expand remaining budgets."}
+                      ? `${fmtAmt(remainingNeeded)} ${assetSymbol} to reach 100% goal`
+                      : `100% goal met! Payouts stay capped at planned budgets; excess ${assetSymbol} is refunded proportionally after completion.`}
                   </p>
+                </div>
+                {isUsdc && isConnected && (
+                  <div className="flex items-center justify-between rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-900">
+                    <span>
+                      Your USDC: <strong>{fmtAmt(myUsdcBalance)} USDC</strong>
+                    </span>
+                    {writeUsdc && (
+                      <button
+                        type="button"
+                        disabled={txBusy}
+                        onClick={() => runTx("Mint 1,000 Test USDC", () => writeUsdc.faucet())}
+                        className="rounded bg-sky-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-sky-700 cursor-pointer"
+                      >
+                        +1,000 Test USDC
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                  <strong>Escrow Cap &amp; Snapshot Policy:</strong> Milestones cannot exceed planned
+                  budgets; excess funds refund proportionally. Governance snapshot locks at 100% goal
+                  so post-goal donations cannot dilute early donors.
                 </div>
                 <div>
                   <input
                     type="number"
                     step="any"
-                    min="0.001"
+                    min={isUsdc ? "1" : "0.001"}
                     value={donateEth}
                     onChange={(e) => setDonateEth(e.target.value)}
                     required
                     className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-semibold focus:border-emerald-500 focus:outline-none"
                   />
                   <div className="mt-2 flex gap-1.5">
-                    {[0.1, 0.25, 0.5, 1].map((preset) => (
+                    {(isUsdc ? [50, 100, 250, 500] : [0.1, 0.25, 0.5, 1]).map((preset) => (
                       <button
                         type="button"
                         key={preset}
                         onClick={() => setDonateEth(String(preset))}
                         className="flex-1 rounded-lg bg-slate-100 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
                       >
-                        {preset} ETH
+                        {preset} {assetSymbol}
                       </button>
                     ))}
                   </div>
@@ -648,6 +927,36 @@ export const CampaignDetailPage: React.FC = () => {
                   onChange={(e) => setDonateMessage(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs focus:border-emerald-500 focus:outline-none"
                 />
+                {isConnected && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 space-y-1">
+                    {myUsername ? (
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="inline-flex items-center gap-1 text-slate-600">
+                          <User className="h-3 w-3 text-emerald-600" />
+                          Donating as <strong className="text-slate-900">{myUsername}</strong>
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {shortAddress(account || "", 4)}
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600">
+                          <User className="h-3 w-3 text-slate-400" />
+                          Optional display name (shown with your wallet)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={40}
+                          placeholder="e.g. Minh Nguyen (or leave blank)"
+                          value={donorNicknameInput}
+                          onChange={(e) => setDonorNicknameInput(e.target.value)}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+                        />
+                      </>
+                    )}
+                  </div>
+                )}
                 {isConnected ? (
                   <button
                     type="submit"
@@ -655,7 +964,9 @@ export const CampaignDetailPage: React.FC = () => {
                     className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="h-4 w-4" />
-                    {txBusy ? "Confirming..." : `Donate ${donateEth || "0"} ETH`}
+                    {txBusy
+                      ? "Confirming..."
+                      : `${isUsdc ? "Approve & Donate" : "Donate"} ${donateEth || "0"} ${assetSymbol}`}
                   </button>
                 ) : (
                   <button
@@ -681,7 +992,7 @@ export const CampaignDetailPage: React.FC = () => {
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span>Your contribution</span>
                   <span className="font-semibold text-slate-900">
-                    {formatEth(myContribution)} ETH
+                    {fmtAmt(myContribution)} {assetSymbol}
                     {campaign.status === CampaignStatus.Active &&
                       campaign.raisedAmount > 0n &&
                       myContribution > 0n && (
@@ -777,6 +1088,11 @@ export const CampaignDetailPage: React.FC = () => {
               voteBase > 0n
                 ? Number((ms.rejectionWeight * 10000n) / voteBase) / 100
                 : 0;
+            const turnoutPct = approvalPct + rejectionPct;
+            const effectiveApprovalPct = Math.min(
+              100,
+              approvalPct + (ms.verifierEndorsed ? 20 : 0)
+            );
             const mySnapWeight = snapshotWeightMap[ms.id] ?? 0n;
             const voteWindowClosed = ms.voteDeadline > 0 && nowSec > ms.voteDeadline;
             const expectedPayout = computeExpectedMilestonePayout(
@@ -814,7 +1130,7 @@ export const CampaignDetailPage: React.FC = () => {
                 ms.status === MilestoneStatus.Approved ||
                 ms.status === MilestoneStatus.Disbursed);
             const canEndorse =
-              isVerifier &&
+              isInvoiceVerifier &&
               campaign.status === CampaignStatus.Active &&
               ms.status === MilestoneStatus.Voting &&
               !ms.verifierEndorsed;
@@ -825,7 +1141,7 @@ export const CampaignDetailPage: React.FC = () => {
               voteWindowClosed &&
               !ms.flagged;
             const canRelease =
-              (isOrganizer || isVerifier) &&
+              (isOrganizer || isInvoiceVerifier) &&
               campaign.status === CampaignStatus.Active &&
               ms.status === MilestoneStatus.Approved &&
               !ms.flagged;
@@ -836,7 +1152,13 @@ export const CampaignDetailPage: React.FC = () => {
             const canFlagOverdue =
               deliveryOverdue &&
               !ms.deliveryOverdueFlagged &&
-              (isDonor || isVerifier);
+              (isDonor || isInvoiceVerifier);
+            const canFinalizeOverdue =
+              isConnected &&
+              (ms.status === MilestoneStatus.Disbursed ||
+                ms.status === MilestoneStatus.Disputed) &&
+              ms.deliveryDeadline > 0 &&
+              nowSec > ms.deliveryDeadline + 7 * 24 * 60 * 60;
 
             return (
               <div
@@ -884,11 +1206,11 @@ export const CampaignDetailPage: React.FC = () => {
 
                   <div className="text-right">
                     <div className="text-lg font-bold text-slate-900">
-                      {formatEth(expectedPayout)} ETH
+                      {fmtAmt(expectedPayout)} {assetSymbol}
                     </div>
                     {ms.requestedAmount > 0n && ms.requestedAmount < ms.amount && (
                       <div className="text-[10px] font-semibold text-emerald-700">
-                        Under budget (cap {formatEth(ms.amount)} ETH)
+                        Under budget (cap {fmtAmt(ms.amount)} {assetSymbol})
                       </div>
                     )}
                   </div>
@@ -901,7 +1223,9 @@ export const CampaignDetailPage: React.FC = () => {
                 )}
 
                 {/* Inline Readable Structured Invoice Table */}
-                {ms.requestProofCID && <InvoiceProofCard cid={ms.requestProofCID} />}
+                {ms.requestProofCID && (
+                  <InvoiceProofCard cid={ms.requestProofCID} assetSymbol={assetSymbol} />
+                )}
 
                 {/* Inline Readable Structured Delivery & Impact Report */}
                 {ms.deliveryProofCID && <DeliveryImpactCard cid={ms.deliveryProofCID} />}
@@ -926,7 +1250,8 @@ export const CampaignDetailPage: React.FC = () => {
                     <div className="space-y-1">
                       <div className="flex justify-between text-[11px]">
                         <span className="font-medium text-emerald-700">
-                          Approve: {approvalPct.toFixed(1)}% ({formatEth(ms.approvalWeight)} ETH)
+                          Approve: {approvalPct.toFixed(1)}% ({fmtAmt(ms.approvalWeight)}{" "}
+                          {assetSymbol})
                         </span>
                         <span className="text-slate-400">50% instant approval</span>
                       </div>
@@ -946,7 +1271,7 @@ export const CampaignDetailPage: React.FC = () => {
                       <div className="flex justify-between text-[11px]">
                         <span className="font-medium text-rose-700">
                           Reject / Veto: {rejectionPct.toFixed(1)}% (
-                          {formatEth(ms.rejectionWeight)} ETH)
+                          {fmtAmt(ms.rejectionWeight)} {assetSymbol})
                         </span>
                         <span className="text-slate-400">25% blocks optimistic pass</span>
                       </div>
@@ -962,11 +1287,36 @@ export const CampaignDetailPage: React.FC = () => {
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span>
+                        Donor Turnout:{" "}
+                        <strong className={turnoutPct >= 20 ? "text-emerald-700" : "text-amber-700"}>
+                          {turnoutPct.toFixed(1)}%
+                        </strong>{" "}
+                        <span className="text-slate-400">(min 20% required)</span>
+                      </span>
+                      <span>
+                        Effective Optimistic Approval:{" "}
+                        <strong
+                          className={
+                            effectiveApprovalPct >= 40 ? "text-emerald-700" : "text-slate-700"
+                          }
+                        >
+                          {effectiveApprovalPct.toFixed(1)}%
+                        </strong>{" "}
+                        <span className="text-slate-400">
+                          ({ms.verifierEndorsed ? "incl. +20% Verifier cap" : "no endorsement"} / 40% min)
+                        </span>
+                      </span>
+                    </div>
+
                     <div className="flex items-start gap-1.5 text-[11px] text-slate-500">
                       <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-slate-400" />
                       <span>
-                        Passes immediately at &ge;50% Approve. After 7 days, passes optimistically
-                        only if unflagged, Reject &lt;25%, AND Verifier-endorsed or &ge;10% turnout.
+                        Passes immediately at &ge;50% donor Approve. After 7 days, passes
+                        optimistically ONLY if unflagged, &ge;20% real donor turnout, Reject &lt;25%
+                        (and &le; Approve), and &ge;40% effective approval (Verifier endorsement
+                        adds a capped +20% weight and cannot bypass donor quorum).
                       </span>
                     </div>
                   </div>
@@ -982,7 +1332,7 @@ export const CampaignDetailPage: React.FC = () => {
                             setActiveRequestMsId(null);
                           } else {
                             setActiveRequestMsId(ms.id);
-                            setRequestedEth(ethers.formatEther(expectedPayout));
+                            setRequestedEth(ethers.formatUnits(expectedPayout, assetDecimals));
                           }
                         }}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
@@ -1068,7 +1418,7 @@ export const CampaignDetailPage: React.FC = () => {
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 cursor-pointer"
                       >
-                        <Send className="h-3.5 w-3.5" /> Pay {formatEth(expectedPayout)} ETH to
+                        <Send className="h-3.5 w-3.5" /> Pay {fmtAmt(expectedPayout)} {assetSymbol} to
                         Vendor
                       </button>
                     )}
@@ -1083,7 +1433,21 @@ export const CampaignDetailPage: React.FC = () => {
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
                       >
-                        <Flag className="h-3.5 w-3.5" /> Flag Overdue &amp; Suspend Vendor
+                        <Flag className="h-3.5 w-3.5" /> Flag Overdue &amp; Dispute
+                      </button>
+                    )}
+
+                    {canFinalizeOverdue && (
+                      <button
+                        disabled={txBusy}
+                        onClick={() =>
+                          runTx(`Finalize Overdue Milestone (Unconfirmed)`, () =>
+                            writeContract!.finalizeOverdueMilestone(campaignId, ms.id)
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5" /> Mark Unconfirmed &amp; Unlock Refunds
                       </button>
                     )}
                   </div>
@@ -1110,15 +1474,21 @@ export const CampaignDetailPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Inline Donor Flag Form */}
+                {/* Inline Donor Flag Form (0.01 ETH refundable bond + 24h cooldown) */}
                 {flaggingMsId === ms.id && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2.5">
                     <div className="text-xs font-bold text-amber-900">
-                      Flag Suspicious Activity to Verifier Queue
+                      Flag Suspicious Activity to Invoice Verifier Queue (0.01 ETH Anti-Spam Bond)
                     </div>
+                    <p className="text-[11px] text-amber-800/90">
+                      Bond is <strong>refunded automatically</strong> if the flag is upheld and{" "}
+                      <strong>forfeited</strong> if dismissed. Flagging a Disbursed milestone moves
+                      it to Disputed and pauses confirmation/subsequent releases. 24h cooldown applies
+                      after resolution.
+                    </p>
                     <input
                       type="text"
-                      placeholder="Describe the discrepancy (e.g., inflated price, missing vendor signature)..."
+                      placeholder="Describe the discrepancy (e.g., inflated price, damaged goods)..."
                       value={flagReasonInput}
                       onChange={(e) => setFlagReasonInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
@@ -1127,17 +1497,18 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy || !flagReasonInput.trim()}
                         onClick={() =>
-                          runTx("Flag Milestone Dispute", () =>
+                          runTx("Flag Milestone Dispute (0.01 ETH bond)", () =>
                             writeContract!.flagMilestone(
                               campaignId,
                               ms.id,
-                              flagReasonInput.trim()
+                              flagReasonInput.trim(),
+                              { value: ethers.parseEther("0.01") }
                             )
                           ).then(() => setFlaggingMsId(null))
                         }
                         className="rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
                       >
-                        Submit Flag
+                        Submit Flag (0.01 ETH Bond)
                       </button>
                       <button
                         onClick={() => setFlaggingMsId(null)}
@@ -1154,7 +1525,8 @@ export const CampaignDetailPage: React.FC = () => {
                   <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-800">
-                        Structured Invoice Release Request (Max: {formatEth(expectedPayout)} ETH)
+                        Structured Invoice Release Request (Max: {fmtAmt(expectedPayout)}{" "}
+                        {assetSymbol})
                       </span>
                       <button
                         type="button"
@@ -1173,13 +1545,13 @@ export const CampaignDetailPage: React.FC = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Actual Invoice Amount (ETH, &le; {formatEth(expectedPayout)})
+                          Actual Invoice Amount ({assetSymbol}, &le; {fmtAmt(expectedPayout)})
                         </label>
                         <input
                           type="number"
                           step="any"
-                          min="0.0001"
-                          max={ethers.formatEther(expectedPayout)}
+                          min={isUsdc ? "1" : "0.0001"}
+                          max={ethers.formatUnits(expectedPayout, assetDecimals)}
                           value={requestedEth}
                           onChange={(e) => setRequestedEth(e.target.value)}
                           className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
@@ -1229,7 +1601,7 @@ export const CampaignDetailPage: React.FC = () => {
                           />
                           <input
                             type="text"
-                            placeholder="Subtotal ETH"
+                            placeholder={`Subtotal ${assetSymbol}`}
                             value={line.subtotalEth}
                             onChange={(e) =>
                               setInvoiceItems(
@@ -1257,20 +1629,63 @@ export const CampaignDetailPage: React.FC = () => {
 
                     <input
                       type="file"
-                      onChange={(e) => setInvoiceAttachment(e.target.files?.[0] || null)}
+                      onChange={(e) => {
+                        setInvoiceAttachment(e.target.files?.[0] || null);
+                        setStagedProof(null);
+                      }}
                       className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:px-3 py-1.5 file:text-xs file:font-semibold file:text-white"
                     />
 
+                    {/* Vendor EIP-712 InvoiceClaim Signature Box */}
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-indigo-900">
+                          Vendor EIP-712 Invoice Signature (ecrecover verified on-chain)
+                        </span>
+                        {walletMode === "local-demo" && (
+                          <button
+                            type="button"
+                            disabled={txBusy || !requestedEth}
+                            onClick={() => handleLocalVendorSignInvoice(ms)}
+                            className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            Sign with {ms.vendorName} (Local Demo)
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          placeholder="0x... 65-byte Vendor EIP-712 signature"
+                          value={vendorSigInput}
+                          onChange={(e) => setVendorSigInput(e.target.value)}
+                          className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Signature deadline (unix sec)"
+                          value={vendorSigDeadlineInput}
+                          onChange={(e) => setVendorSigDeadlineInput(e.target.value)}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+
                     <div className="flex gap-2">
                       <button
-                        disabled={txBusy || !requestedEth}
+                        disabled={txBusy || !requestedEth || !vendorSigInput.trim()}
                         onClick={() => handleRequestRelease(ms)}
                         className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                       >
-                        {txBusy ? "Anchoring Invoice..." : `Request ${requestedEth} ETH Release`}
+                        {txBusy
+                          ? "Anchoring Invoice..."
+                          : `Request ${requestedEth} ${assetSymbol} Release`}
                       </button>
                       <button
-                        onClick={() => setActiveRequestMsId(null)}
+                        onClick={() => {
+                          setActiveRequestMsId(null);
+                          setStagedProof(null);
+                        }}
                         className="rounded-lg px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-200 cursor-pointer"
                       >
                         Cancel
@@ -1295,6 +1710,7 @@ export const CampaignDetailPage: React.FC = () => {
             contractAddress={contractAddress}
             chainId={chainId}
             highlightDonor={account || undefined}
+            profiles={userProfiles}
           />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <FundLifecycleDonut
@@ -1303,11 +1719,16 @@ export const CampaignDetailPage: React.FC = () => {
               disbursedPendingWei={breakdown.disbursedPendingWei}
               escrowWei={breakdown.escrowWei}
               refundedWei={breakdown.refundedWei}
+              token={campaign.token}
               title="Fund Allocation"
             />
-            <DonorVotingPowerChart donors={donors} />
+            <DonorVotingPowerChart
+              donors={donors}
+              token={campaign.token}
+              profiles={userProfiles}
+            />
           </div>
-          <CumulativeDonationsChart donations={donations} />
+          <CumulativeDonationsChart donations={donations} token={campaign.token} />
         </div>
       )}
 
@@ -1320,6 +1741,7 @@ export const CampaignDetailPage: React.FC = () => {
           campaign={campaign}
           milestones={milestones}
           donations={donations}
+          profiles={userProfiles}
           title={`Campaign #${campaign.id} Audit Statement`}
         />
       )}

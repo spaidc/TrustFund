@@ -17,7 +17,7 @@ import {
   MilestoneData,
   MilestoneStatus,
 } from "../types/charity";
-import { formatEth, getExplorerTxUrl, shortAddress } from "../utils/format";
+import { formatAsset, getAssetSymbol, getExplorerTxUrl, shortAddress } from "../utils/format";
 import { computeExpectedMilestonePayout } from "../utils/accounting";
 
 interface FundFlowVisualizerProps {
@@ -28,11 +28,12 @@ interface FundFlowVisualizerProps {
   contractAddress: string | null;
   chainId: number;
   highlightDonor?: string;
+  profiles?: Record<string, string>;
 }
 
 /**
  * 4-Stage Cross-Verified Flow:
- * Donors -> Smart Contract Escrow -> Verified Vendors (Paid ETH) -> Independent Beneficiaries (Confirm Delivery)
+ * Donors -> Smart Contract Escrow -> Verified Vendors (Paid ETH/USDC) -> Independent Beneficiaries (Confirm Delivery)
  */
 export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
   campaign,
@@ -42,7 +43,10 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
   contractAddress,
   chainId,
   highlightDonor,
+  profiles = {},
 }) => {
+  const symbol = getAssetSymbol(campaign.token);
+  const fmt = (v: bigint) => `${formatAsset(v, campaign.token)} ${symbol}`;
   const escrowRemaining =
     campaign.raisedAmount > campaign.disbursedAmount + campaign.refundedAmount
       ? campaign.raisedAmount - campaign.disbursedAmount - campaign.refundedAmount
@@ -87,6 +91,7 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
             donors.map((d) => {
               const isHighlighted =
                 highlightDonor && d.address.toLowerCase() === highlightDonor.toLowerCase();
+              const uname = profiles[d.address.toLowerCase()];
               return (
                 <div
                   key={d.address}
@@ -96,11 +101,16 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                       : "border-slate-200 bg-slate-50"
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono font-semibold text-slate-800">
-                      {shortAddress(d.address, 4)}
-                    </span>
-                    <span className="font-bold text-slate-900">{formatEth(d.amount)} ETH</span>
+                  <div className="flex items-start justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      {uname && (
+                        <div className="font-bold text-slate-900 truncate">{uname}</div>
+                      )}
+                      <div className="font-mono text-[11px] font-semibold text-slate-600">
+                        {shortAddress(d.address, 4)}
+                      </div>
+                    </div>
+                    <span className="font-bold text-slate-900 shrink-0">{fmt(d.amount)}</span>
                   </div>
                   <div className="text-[10px] text-slate-500 mt-0.5">
                     {d.percentage.toFixed(1)}% voting weight
@@ -125,18 +135,18 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
             <div className="mt-3 space-y-1 border-t border-emerald-100 pt-2.5 text-xs">
               <div className="flex justify-between">
                 <span className="text-slate-600">Raised:</span>
-                <span className="font-bold">{formatEth(campaign.raisedAmount)} ETH</span>
+                <span className="font-bold">{fmt(campaign.raisedAmount)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-600">Paid Vendors:</span>
                 <span className="font-bold text-emerald-700">
-                  {formatEth(campaign.disbursedAmount)} ETH
+                  {fmt(campaign.disbursedAmount)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-600">In Escrow:</span>
                 <span className="font-bold text-amber-700">
-                  {formatEth(escrowRemaining)} ETH
+                  {fmt(escrowRemaining)}
                 </span>
               </div>
             </div>
@@ -174,7 +184,7 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                       M{ms.id + 1}: {ms.vendorName}
                     </span>
                     <span className="text-xs font-bold text-indigo-700 shrink-0">
-                      {formatEth(amountShown)} ETH
+                      {fmt(amountShown)}
                     </span>
                   </div>
                   <div className="font-mono text-[10px] text-slate-400">

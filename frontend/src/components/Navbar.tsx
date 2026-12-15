@@ -8,6 +8,9 @@ import {
   UserCheck,
   LogOut,
   Repeat,
+  Eye,
+  User,
+  Check,
 } from "lucide-react";
 import {
   LOCAL_DEMO_ACCOUNTS,
@@ -55,6 +58,9 @@ export const Navbar: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [nameInput, setNameInput] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [nameSavedMsg, setNameSavedMsg] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -67,12 +73,33 @@ export const Navbar: React.FC = () => {
     isConnected,
     isPaused,
     isConnecting,
+    myUsername,
+    updateMyUsername,
     connectWallet,
     selectLocalDemoAccount,
     setMetaMaskWorkspaceRole,
     disconnectWallet,
     switchNetwork,
   } = useWeb3();
+
+  useEffect(() => {
+    setNameInput(myUsername);
+  }, [myUsername, account]);
+
+  const handleSaveUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingName(true);
+    setNameSavedMsg(null);
+    try {
+      await updateMyUsername(nameInput);
+      setNameSavedMsg("Saved!");
+      setTimeout(() => setNameSavedMsg(null), 2000);
+    } catch {
+      setNameSavedMsg("Failed");
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -176,7 +203,12 @@ export const Navbar: React.FC = () => {
                 >
                   {roleMeta.label}
                 </span>
-                <span className="font-mono font-semibold text-slate-800">
+                {myUsername && (
+                  <span className="font-semibold text-slate-900 max-w-[110px] truncate">
+                    {myUsername}
+                  </span>
+                )}
+                <span className="font-mono font-semibold text-slate-600">
                   {shortAddress(account, 4)}
                 </span>
                 <span className="hidden sm:inline text-slate-400">&bull;</span>
@@ -191,14 +223,54 @@ export const Navbar: React.FC = () => {
                 disabled={isConnecting}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition cursor-pointer"
               >
-                <Wallet className="h-3.5 w-3.5" />
-                {isConnecting ? "Connecting..." : "Connect / Sign In"}
+                <Eye className="h-3.5 w-3.5 opacity-90" />
+                <span>{isConnecting ? "Connecting..." : "Guest · Sign In"}</span>
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
             )}
 
             {menuOpen && (
               <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl z-50 space-y-3">
+                {/* Display Name / Username Profile (for any connected wallet, esp. Donors) */}
+                {isConnected && account && (
+                  <form
+                    onSubmit={handleSaveUsername}
+                    className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                        <User className="h-3.5 w-3.5 text-emerald-600" />
+                        Display Name / Nickname
+                      </span>
+                      {nameSavedMsg && (
+                        <span className="inline-flex items-center gap-0.5 font-bold text-emerald-700">
+                          <Check className="h-3 w-3" /> {nameSavedMsg}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={40}
+                        placeholder="e.g., Minh Anh, Alice..."
+                        value={nameInput}
+                        onChange={(e) => setNameInput(e.target.value)}
+                        className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs focus:border-emerald-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingName}
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingName ? "..." : "Save"}
+                      </button>
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      Shown alongside <span className="font-mono">{shortAddress(account, 4)}</span> on campaigns you support.
+                    </div>
+                  </form>
+                )}
+
                 {/* MetaMask Section */}
                 <div>
                   <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -296,20 +368,24 @@ export const Navbar: React.FC = () => {
                   </div>
                 )}
 
-                {isConnected && (
-                  <div className="border-t border-slate-100 pt-2">
+                <div className="border-t border-slate-100 pt-2">
+                  {isConnected ? (
                     <button
                       onClick={() => {
                         setMenuOpen(false);
                         disconnectWallet();
                         navigate("/");
                       }}
-                      className="w-full flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                      className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
                     >
-                      <LogOut className="h-3.5 w-3.5" /> Sign Out
+                      <LogOut className="h-3.5 w-3.5" /> Log Out &amp; View as Guest
                     </button>
-                  </div>
-                )}
+                  ) : (
+                    <div className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-50 border border-slate-200 py-1.5 text-[11px] font-medium text-slate-600">
+                      <Eye className="h-3.5 w-3.5 text-slate-500" /> Currently viewing as Public Guest (Read-Only)
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

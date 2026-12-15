@@ -91,6 +91,17 @@
       "type": "error"
     },
     {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "finalizeAt",
+          "type": "uint256"
+        }
+      ],
+      "name": "DeliveryGracePeriodNotElapsed",
+      "type": "error"
+    },
+    {
       "inputs": [],
       "name": "DeliveryNotOverdue",
       "type": "error"
@@ -107,6 +118,22 @@
       "type": "error"
     },
     {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "entity",
+          "type": "address"
+        }
+      ],
+      "name": "DualRoleEntityNotAllowed",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "DustAlreadySwept",
+      "type": "error"
+    },
+    {
       "inputs": [],
       "name": "EmptyInput",
       "type": "error"
@@ -119,6 +146,17 @@
     {
       "inputs": [],
       "name": "ExpectedPause",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "availableAt",
+          "type": "uint256"
+        }
+      ],
+      "name": "FlagCooldownActive",
       "type": "error"
     },
     {
@@ -154,18 +192,23 @@
     },
     {
       "inputs": [],
+      "name": "InvalidAssetPath",
+      "type": "error"
+    },
+    {
+      "inputs": [],
       "name": "InvalidCampaignId",
       "type": "error"
     },
     {
       "inputs": [
         {
-          "internalType": "enum TrustFund.CampaignStatus",
+          "internalType": "enum TrustFundLib.CampaignStatus",
           "name": "current",
           "type": "uint8"
         },
         {
-          "internalType": "enum TrustFund.CampaignStatus",
+          "internalType": "enum TrustFundLib.CampaignStatus",
           "name": "expected",
           "type": "uint8"
         }
@@ -180,17 +223,23 @@
     },
     {
       "inputs": [],
-      "name": "InvalidDonationId",
-      "type": "error"
-    },
-    {
-      "inputs": [],
       "name": "InvalidExecutionDuration",
       "type": "error"
     },
     {
       "inputs": [],
       "name": "InvalidExtensionDuration",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "requiredBond",
+          "type": "uint256"
+        }
+      ],
+      "name": "InvalidFlagBond",
       "type": "error"
     },
     {
@@ -206,17 +255,38 @@
     {
       "inputs": [
         {
-          "internalType": "enum TrustFund.MilestoneStatus",
+          "internalType": "enum TrustFundLib.MilestoneStatus",
           "name": "current",
           "type": "uint8"
         },
         {
-          "internalType": "enum TrustFund.MilestoneStatus",
+          "internalType": "enum TrustFundLib.MilestoneStatus",
           "name": "expected",
           "type": "uint8"
         }
       ],
       "name": "InvalidMilestoneStatus",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "expected",
+          "type": "address"
+        },
+        {
+          "internalType": "address",
+          "name": "recovered",
+          "type": "address"
+        }
+      ],
+      "name": "InvalidPartySignature",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "MilestoneAlreadyFlagged",
       "type": "error"
     },
     {
@@ -284,6 +354,28 @@
       "inputs": [
         {
           "internalType": "uint256",
+          "name": "closedAt",
+          "type": "uint256"
+        }
+      ],
+      "name": "RefundWindowClosed",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "closesAt",
+          "type": "uint256"
+        }
+      ],
+      "name": "RefundWindowNotClosed",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
           "name": "requested",
           "type": "uint256"
         },
@@ -297,8 +389,51 @@
       "type": "error"
     },
     {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "attestor",
+          "type": "address"
+        }
+      ],
+      "name": "SameAttestorNotAllowed",
+      "type": "error"
+    },
+    {
       "inputs": [],
       "name": "SelfDealingNotAllowed",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "SignatureExpired",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "length",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "maxLength",
+          "type": "uint256"
+        }
+      ],
+      "name": "StringTooLong",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "token",
+          "type": "address"
+        }
+      ],
+      "name": "TokenNotAllowed",
       "type": "error"
     },
     {
@@ -485,6 +620,12 @@
         },
         {
           "indexed": false,
+          "internalType": "address",
+          "name": "token",
+          "type": "address"
+        },
+        {
+          "indexed": false,
           "internalType": "uint256",
           "name": "goalAmount",
           "type": "uint256"
@@ -651,6 +792,25 @@
         }
       ],
       "name": "DonationReceived",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "to",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "amount",
+          "type": "uint256"
+        }
+      ],
+      "name": "ForfeitedBondsWithdrawn",
       "type": "event"
     },
     {
@@ -1046,6 +1206,43 @@
         {
           "indexed": true,
           "internalType": "address",
+          "name": "vendor",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "beneficiary",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        }
+      ],
+      "name": "MilestoneUnconfirmed",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
           "name": "donor",
           "type": "address"
         },
@@ -1168,6 +1365,43 @@
       "anonymous": false,
       "inputs": [
         {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "treasury",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "token",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "amount",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        }
+      ],
+      "name": "UnclaimedFundsSwept",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
           "indexed": false,
           "internalType": "address",
           "name": "account",
@@ -1180,6 +1414,19 @@
     {
       "inputs": [],
       "name": "CANCEL_HOLDING_PERIOD",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "DELIVERY_GRACE_PERIOD",
       "outputs": [
         {
           "internalType": "uint256",
@@ -1205,7 +1452,59 @@
     },
     {
       "inputs": [],
+      "name": "DOMAIN_SEPARATOR",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "FLAG_BOND",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "FLAG_COOLDOWN",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
       "name": "MIN_DONATION",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "REFUND_WINDOW",
       "outputs": [
         {
           "internalType": "uint256",
@@ -1243,6 +1542,34 @@
         }
       ],
       "name": "acceptMilestoneAssignment",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "sigDeadline",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "beneficiarySignature",
+          "type": "bytes"
+        }
+      ],
+      "name": "acceptMilestoneAssignmentBySig",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"
@@ -1302,6 +1629,13 @@
       "type": "function"
     },
     {
+      "inputs": [],
+      "name": "claimFlagBondRefund",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
       "inputs": [
         {
           "internalType": "uint256",
@@ -1312,6 +1646,25 @@
       "name": "claimRefund",
       "outputs": [],
       "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "donor",
+          "type": "address"
+        }
+      ],
+      "name": "claimableFlagBonds",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
       "type": "function"
     },
     {
@@ -1335,6 +1688,16 @@
           "internalType": "bytes32",
           "name": "deliveryProofHash",
           "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "sigDeadline",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "beneficiarySignature",
+          "type": "bytes"
         }
       ],
       "name": "confirmReceipt",
@@ -1368,6 +1731,11 @@
           "internalType": "string",
           "name": "metadataCID",
           "type": "string"
+        },
+        {
+          "internalType": "address",
+          "name": "token",
+          "type": "address"
         },
         {
           "internalType": "uint256",
@@ -1412,7 +1780,7 @@
               "type": "address"
             }
           ],
-          "internalType": "struct TrustFund.MilestoneInput[]",
+          "internalType": "struct TrustFundLib.MilestoneInput[]",
           "name": "milestonesInput",
           "type": "tuple[]"
         }
@@ -1473,6 +1841,35 @@
         }
       ],
       "stateMutability": "payable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "amount",
+          "type": "uint256"
+        },
+        {
+          "internalType": "string",
+          "name": "message",
+          "type": "string"
+        }
+      ],
+      "name": "donateToken",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "donationId",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "nonpayable",
       "type": "function"
     },
     {
@@ -1572,6 +1969,24 @@
           "internalType": "uint256",
           "name": "milestoneId",
           "type": "uint256"
+        }
+      ],
+      "name": "finalizeOverdueMilestone",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
         },
         {
           "internalType": "string",
@@ -1581,7 +1996,7 @@
       ],
       "name": "flagMilestone",
       "outputs": [],
-      "stateMutability": "nonpayable",
+      "stateMutability": "payable",
       "type": "function"
     },
     {
@@ -1600,6 +2015,19 @@
       "name": "flagOverdueDelivery",
       "outputs": [],
       "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "forfeitedFlagBonds",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
       "type": "function"
     },
     {
@@ -1654,6 +2082,11 @@
               "type": "bytes32"
             },
             {
+              "internalType": "address",
+              "name": "token",
+              "type": "address"
+            },
+            {
               "internalType": "uint256",
               "name": "goalAmount",
               "type": "uint256"
@@ -1694,7 +2127,7 @@
               "type": "bool"
             },
             {
-              "internalType": "enum TrustFund.CampaignStatus",
+              "internalType": "enum TrustFundLib.CampaignStatus",
               "name": "status",
               "type": "uint8"
             },
@@ -1719,7 +2152,7 @@
               "type": "string"
             }
           ],
-          "internalType": "struct TrustFund.Campaign[]",
+          "internalType": "struct TrustFundLib.Campaign[]",
           "name": "list",
           "type": "tuple[]"
         }
@@ -1785,6 +2218,11 @@
               "type": "bytes32"
             },
             {
+              "internalType": "address",
+              "name": "token",
+              "type": "address"
+            },
+            {
               "internalType": "uint256",
               "name": "goalAmount",
               "type": "uint256"
@@ -1825,7 +2263,7 @@
               "type": "bool"
             },
             {
-              "internalType": "enum TrustFund.CampaignStatus",
+              "internalType": "enum TrustFundLib.CampaignStatus",
               "name": "status",
               "type": "uint8"
             },
@@ -1850,7 +2288,7 @@
               "type": "string"
             }
           ],
-          "internalType": "struct TrustFund.Campaign",
+          "internalType": "struct TrustFundLib.Campaign",
           "name": "c",
           "type": "tuple"
         }
@@ -1902,8 +2340,74 @@
             }
           ],
           "internalType": "struct TrustFund.Donation[]",
-          "name": "",
+          "name": "list",
           "type": "tuple[]"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "offset",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "limit",
+          "type": "uint256"
+        }
+      ],
+      "name": "getCampaignDonationsPaginated",
+      "outputs": [
+        {
+          "components": [
+            {
+              "internalType": "uint256",
+              "name": "donationId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "campaignId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "donor",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "amount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "timestamp",
+              "type": "uint256"
+            },
+            {
+              "internalType": "string",
+              "name": "message",
+              "type": "string"
+            }
+          ],
+          "internalType": "struct TrustFund.Donation[]",
+          "name": "list",
+          "type": "tuple[]"
+        },
+        {
+          "internalType": "uint256",
+          "name": "total",
+          "type": "uint256"
         }
       ],
       "stateMutability": "view",
@@ -1928,6 +2432,106 @@
           "internalType": "uint256[]",
           "name": "amounts",
           "type": "uint256[]"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "offset",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "limit",
+          "type": "uint256"
+        }
+      ],
+      "name": "getCampaignDonorsPaginated",
+      "outputs": [
+        {
+          "internalType": "address[]",
+          "name": "donors",
+          "type": "address[]"
+        },
+        {
+          "internalType": "uint256[]",
+          "name": "amounts",
+          "type": "uint256[]"
+        },
+        {
+          "internalType": "uint256",
+          "name": "total",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        }
+      ],
+      "name": "getCampaignMeta",
+      "outputs": [
+        {
+          "components": [
+            {
+              "internalType": "uint256",
+              "name": "goalReachedDonationId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "goalReachedRaised",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "goalReachedDonorCount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "refundOpenedAt",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "claimedRefundCount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "sweptAmount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "bool",
+              "name": "dustSwept",
+              "type": "bool"
+            }
+          ],
+          "internalType": "struct TrustFundLib.CampaignMeta",
+          "name": "meta",
+          "type": "tuple"
+        },
+        {
+          "internalType": "uint256",
+          "name": "refundDeadline",
+          "type": "uint256"
         }
       ],
       "stateMutability": "view",
@@ -2066,7 +2670,7 @@
               "type": "bool"
             },
             {
-              "internalType": "enum TrustFund.MilestoneStatus",
+              "internalType": "enum TrustFundLib.MilestoneStatus",
               "name": "status",
               "type": "uint8"
             },
@@ -2086,7 +2690,7 @@
               "type": "uint256"
             }
           ],
-          "internalType": "struct TrustFund.Milestone[]",
+          "internalType": "struct TrustFundLib.Milestone[]",
           "name": "list",
           "type": "tuple[]"
         }
@@ -2157,6 +2761,11 @@
               "type": "bytes32"
             },
             {
+              "internalType": "address",
+              "name": "token",
+              "type": "address"
+            },
+            {
               "internalType": "uint256",
               "name": "goalAmount",
               "type": "uint256"
@@ -2197,7 +2806,7 @@
               "type": "bool"
             },
             {
-              "internalType": "enum TrustFund.CampaignStatus",
+              "internalType": "enum TrustFundLib.CampaignStatus",
               "name": "status",
               "type": "uint8"
             },
@@ -2222,7 +2831,7 @@
               "type": "string"
             }
           ],
-          "internalType": "struct TrustFund.Campaign[]",
+          "internalType": "struct TrustFundLib.Campaign[]",
           "name": "list",
           "type": "tuple[]"
         },
@@ -2279,8 +2888,74 @@
             }
           ],
           "internalType": "struct TrustFund.Donation[]",
-          "name": "",
+          "name": "list",
           "type": "tuple[]"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "donor",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "offset",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "limit",
+          "type": "uint256"
+        }
+      ],
+      "name": "getDonorDonationsPaginated",
+      "outputs": [
+        {
+          "components": [
+            {
+              "internalType": "uint256",
+              "name": "donationId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "campaignId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "donor",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "amount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "timestamp",
+              "type": "uint256"
+            },
+            {
+              "internalType": "string",
+              "name": "message",
+              "type": "string"
+            }
+          ],
+          "internalType": "struct TrustFund.Donation[]",
+          "name": "list",
+          "type": "tuple[]"
+        },
+        {
+          "internalType": "uint256",
+          "name": "total",
+          "type": "uint256"
         }
       ],
       "stateMutability": "view",
@@ -2297,7 +2972,7 @@
       "name": "getEffectiveStatus",
       "outputs": [
         {
-          "internalType": "enum TrustFund.CampaignStatus",
+          "internalType": "enum TrustFundLib.CampaignStatus",
           "name": "",
           "type": "uint8"
         }
@@ -2319,6 +2994,69 @@
         }
       ],
       "name": "getEligibleCancelWeight",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        }
+      ],
+      "name": "getMilestoneDisputeInfo",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "flagger",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "bond",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "lastResolvedAt",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "nextFlagAvailableAt",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        }
+      ],
+      "name": "getMilestoneMaxBudget",
       "outputs": [
         {
           "internalType": "uint256",
@@ -2489,7 +3227,7 @@
       "name": "registry",
       "outputs": [
         {
-          "internalType": "contract IRecipientRegistry",
+          "internalType": "contract IRecipientRegistryLib",
           "name": "",
           "type": "address"
         }
@@ -2541,6 +3279,16 @@
           "internalType": "bytes32",
           "name": "proofHash",
           "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "sigDeadline",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "vendorSignature",
+          "type": "bytes"
         }
       ],
       "name": "requestMilestoneRelease",
@@ -2572,6 +3320,24 @@
         }
       ],
       "name": "resolveFlag",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "address payable",
+          "name": "treasury",
+          "type": "address"
+        }
+      ],
+      "name": "sweepUnclaimedAndDust",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"
@@ -2667,6 +3433,19 @@
         }
       ],
       "name": "voteToCancel",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address payable",
+          "name": "to",
+          "type": "address"
+        }
+      ],
+      "name": "withdrawForfeitedBonds",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"

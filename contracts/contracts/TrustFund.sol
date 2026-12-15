@@ -3,129 +3,58 @@ pragma solidity ^0.8.24;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-
-interface IRecipientRegistry {
-    function isVerifier(address account) external view returns (bool);
-    function isAdmin(address account) external view returns (bool);
-    function isActiveVendor(address wallet) external view returns (bool);
-    function isActiveBeneficiary(address wallet) external view returns (bool);
-    function suspendByProtocol(address wallet, string calldata reason) external;
-}
+import {TrustFundLib, IRecipientRegistryLib} from "./TrustFundLib.sol";
 
 /**
- * @title TrustFund (Phase B Modular v3)
- * @notice End-to-end transparent charity tracking protocol with Vendor/Beneficiary cross-verification,
- *         beneficiary assignment consent, actual invoice amount requests (with unspent savings refunds),
- *         structured proof anchoring, and donor dispute flagging.
+ * @title TrustFund (v3.2 — P0 + P1 + P2 Hardened)
+ * @notice End-to-end transparent charity tracking protocol with:
+ *         - Dual-asset escrow: Native ETH (address(0)) OR whitelisted ERC-20 Stablecoin (USDC)
+ *         - Separated least-privilege roles & GovernanceMultisigTimelock admin
+ *         - EIP-712 Vendor (InvoiceClaim) & Beneficiary (DeliveryConfirmation) signatures
+ *         - Fixed goal-reached governance snapshot + 35% single-voter anti-whale cap (N7)
+ *         - Mandatory >=20% donor quorum + capped +20% verifier endorsement (N2)
+ *         - Strict planned budget caps + 90-day refund window + dust sweep (N3, N6)
+ *         - Delivery-overdue Disputed -> Unconfirmed exit & anti-griefing flag bond (N4, N8)
+ *         - O(log n) binary-search checkpoints, paginated views & string length caps (N9)
  */
 contract TrustFund is ReentrancyGuard, Pausable {
     // =========================================================================
     // Constants & Registry Reference
     // =========================================================================
 
-    IRecipientRegistry public immutable registry;
+    IRecipientRegistryLib public immutable registry;
 
     uint256 internal constant BPS_DENOMINATOR = 10000;
     uint256 internal constant APPROVAL_THRESHOLD_BPS = 5000;
     uint256 internal constant REJECTION_THRESHOLD_BPS = 5000;
     uint256 internal constant VETO_THRESHOLD_BPS = 2500;
-    uint256 internal constant MIN_OPTIMISTIC_QUORUM_BPS = 1000;
+    uint256 internal constant MIN_OPTIMISTIC_QUORUM_BPS = 2000;
+    uint256 internal constant OPTIMISTIC_APPROVAL_THRESHOLD_BPS = 4000;
+    uint256 internal constant VERIFIER_ENDORSEMENT_WEIGHT_BPS = 2000;
+    uint256 internal constant MAX_VOTER_WEIGHT_BPS = 3500; // 35% anti-whale cap when >= 4 donors
+    uint256 internal constant MIN_DONORS_FOR_CAP = 4;
     uint256 internal constant CANCEL_QUORUM_BPS = 6600;
 
-    uint256 internal constant MAX_MILESTONES = 10;
-    uint256 internal constant MAX_VOTE_ROUNDS = 3;
     uint256 public constant VOTE_WINDOW = 7 days;
     uint256 public constant DELIVERY_WINDOW = 30 days;
+    uint256 public constant DELIVERY_GRACE_PERIOD = 7 days;
+    uint256 public constant REFUND_WINDOW = 90 days;
     uint256 public constant CANCEL_HOLDING_PERIOD = 24 hours;
-    uint256 internal constant MIN_EXECUTION_DURATION = 30 days;
-    uint256 internal constant MAX_EXECUTION_DURATION = 365 days;
+    uint256 public constant FLAG_BOND = 0.01 ether;
+    uint256 public constant FLAG_COOLDOWN = 24 hours;
     uint256 internal constant MAX_EXTENSION_DURATION = 30 days;
-    uint256 internal constant MAX_DURATION = 365 days;
     uint256 public constant MIN_DONATION = 0.001 ether;
 
+    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
+        keccak256(
+            "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+        );
+    bytes32 private constant EIP712_NAME_HASH = keccak256("TrustFund");
+    bytes32 private constant EIP712_VERSION_HASH = keccak256("3.1");
+
     // =========================================================================
-    // Enums & Structs
+    // Structs
     // =========================================================================
-
-    enum CampaignStatus {
-        Pending,
-        Active,
-        Completed,
-        Cancelled,
-        Failed
-    }
-
-    enum MilestoneStatus {
-        Locked,
-        Voting,
-        Approved,
-        Disbursed,
-        Confirmed
-    }
-
-    struct MilestoneInput {
-        string title;
-        string description;
-        uint256 amount;
-        address payable vendor;
-        address beneficiary;
-    }
-
-    struct Milestone {
-        uint256 id;
-        string title;
-        string description;
-        uint256 amount;
-        uint256 requestedAmount;
-        uint256 disbursedAmount;
-        address payable vendor;
-        address beneficiary;
-        bool beneficiaryAccepted;
-        string requestProofCID;
-        bytes32 requestProofHash;
-        string deliveryProofCID;
-        bytes32 deliveryProofHash;
-        uint256 snapshotDonationId;
-        uint256 snapshotRaised;
-        uint256 approvalWeight;
-        uint256 rejectionWeight;
-        uint256 voteRound;
-        uint256 voteDeadline;
-        uint256 deliveryDeadline;
-        bool verifierEndorsed;
-        bool flagged;
-        string flagReason;
-        bool deliveryOverdueFlagged;
-        MilestoneStatus status;
-        uint256 requestedAt;
-        uint256 disbursedAt;
-        uint256 confirmedAt;
-    }
-
-    struct Campaign {
-        uint256 id;
-        address organizer;
-        string organizerName;
-        string title;
-        string description;
-        string category;
-        string metadataCID;
-        string dueDiligenceCID;
-        bytes32 dueDiligenceHash;
-        uint256 goalAmount;
-        uint256 raisedAmount;
-        uint256 disbursedAmount;
-        uint256 refundedAmount;
-        uint256 createdAt;
-        uint256 deadline;
-        uint256 executionDeadline;
-        bool deadlineExtended;
-        CampaignStatus status;
-        uint256 milestoneCount;
-        uint256 donorCount;
-        uint256 cancelVoteWeight;
-        string cancelReason;
-    }
 
     struct Donation {
         uint256 donationId;
@@ -149,9 +78,11 @@ contract TrustFund is ReentrancyGuard, Pausable {
     error Unauthorized();
     error InvalidCampaignId();
     error InvalidMilestoneId();
-    error InvalidDonationId();
     error EmptyInput();
+    error StringTooLong(uint256 length, uint256 maxLength);
     error InvalidAmount();
+    error TokenNotAllowed(address token);
+    error InvalidAssetPath();
     error RequestedAmountExceedsCap(uint256 requested, uint256 maxAllowed);
     error InvalidDeadline();
     error InvalidExecutionDuration();
@@ -166,12 +97,26 @@ contract TrustFund is ReentrancyGuard, Pausable {
     error BeneficiaryConsentPending(uint256 milestoneId);
     error AlreadyAccepted();
     error SelfDealingNotAllowed();
-    error InvalidCampaignStatus(CampaignStatus current, CampaignStatus expected);
-    error InvalidMilestoneStatus(MilestoneStatus current, MilestoneStatus expected);
+    error DualRoleEntityNotAllowed(address entity);
+    error SameAttestorNotAllowed(address attestor);
+    error InvalidCampaignStatus(
+        TrustFundLib.CampaignStatus current,
+        TrustFundLib.CampaignStatus expected
+    );
+    error InvalidMilestoneStatus(
+        TrustFundLib.MilestoneStatus current,
+        TrustFundLib.MilestoneStatus expected
+    );
     error AnotherMilestoneVoting();
     error PreviousMilestoneNotDisbursed();
     error MilestoneUnderDispute();
+    error MilestoneAlreadyFlagged();
     error MilestoneNotFlagged();
+    error InvalidFlagBond(uint256 requiredBond);
+    error FlagCooldownActive(uint256 availableAt);
+    error SignatureExpired();
+    error InvalidPartySignature(address expected, address recovered);
+    error DeliveryGracePeriodNotElapsed(uint256 finalizeAt);
     error CampaignExpired();
     error CampaignNotExpired();
     error DonationBelowMinimum(uint256 minimum);
@@ -187,6 +132,9 @@ contract TrustFund is ReentrancyGuard, Pausable {
     error DeliveryNotOverdue();
     error DeliveryAlreadyFlagged();
     error RefundNotAvailable();
+    error RefundWindowClosed(uint256 closedAt);
+    error RefundWindowNotClosed(uint256 closesAt);
+    error DustAlreadySwept();
     error RefundAlreadyClaimed();
     error NothingToRefund();
     error TransferFailed();
@@ -198,8 +146,9 @@ contract TrustFund is ReentrancyGuard, Pausable {
     uint256 public campaignCount;
     uint256 public donationCount;
 
-    mapping(uint256 => Campaign) private _campaigns;
-    mapping(uint256 => mapping(uint256 => Milestone)) private _milestones;
+    mapping(uint256 => TrustFundLib.Campaign) private _campaigns;
+    mapping(uint256 => TrustFundLib.CampaignMeta) private _campaignMeta;
+    mapping(uint256 => mapping(uint256 => TrustFundLib.Milestone)) private _milestones;
     mapping(uint256 => Donation) private _donations;
     mapping(uint256 => uint256[]) private _campaignDonationIds;
     mapping(address => uint256[]) private _donorDonationIds;
@@ -213,6 +162,8 @@ contract TrustFund is ReentrancyGuard, Pausable {
     mapping(uint256 => mapping(address => bool)) public hasVotedToCancel;
     mapping(uint256 => mapping(address => bool)) public hasClaimedRefund;
 
+    TrustFundLib.DisputeStore private _disputes;
+
     // =========================================================================
     // Events
     // =========================================================================
@@ -221,19 +172,18 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 indexed campaignId,
         address indexed organizer,
         string title,
+        address token,
         uint256 goalAmount,
         uint256 deadline,
         uint256 executionDeadline,
         uint256 milestoneCount
     );
-
     event MilestoneAssignmentAccepted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
         address indexed beneficiary,
         uint256 timestamp
     );
-
     event MilestoneAssignmentDeclined(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -241,14 +191,12 @@ contract TrustFund is ReentrancyGuard, Pausable {
         string reason,
         uint256 timestamp
     );
-
     event CampaignDeadlineExtended(
         uint256 indexed campaignId,
         uint256 newDeadline,
         uint256 newExecutionDeadline,
         uint256 timestamp
     );
-
     event CampaignApproved(
         uint256 indexed campaignId,
         address indexed verifier,
@@ -256,7 +204,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         bytes32 dueDiligenceHash,
         uint256 timestamp
     );
-
     event CampaignCancelVoted(
         uint256 indexed campaignId,
         address indexed donor,
@@ -264,27 +211,23 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 totalCancelWeight,
         uint256 timestamp
     );
-
     event CampaignCancelled(
         uint256 indexed campaignId,
         address indexed cancelledBy,
         string reason,
         uint256 timestamp
     );
-
     event CampaignFailed(
         uint256 indexed campaignId,
         uint256 raisedAmount,
         uint256 goalAmount,
         uint256 timestamp
     );
-
     event CampaignCompleted(
         uint256 indexed campaignId,
         uint256 totalDisbursed,
         uint256 timestamp
     );
-
     event DonationReceived(
         uint256 indexed donationId,
         uint256 indexed campaignId,
@@ -293,7 +236,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         string message,
         uint256 timestamp
     );
-
     event MilestoneRequested(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -306,7 +248,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         bytes32 proofHash,
         uint256 timestamp
     );
-
     event MilestoneEndorsedByVerifier(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -314,7 +255,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 voteRound,
         uint256 timestamp
     );
-
     event MilestoneFlagged(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -322,7 +262,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         string reason,
         uint256 timestamp
     );
-
     event MilestoneFlagResolved(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -331,7 +270,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         string resolutionNote,
         uint256 timestamp
     );
-
     event MilestoneVoted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -341,7 +279,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 approvalWeight,
         uint256 rejectionWeight
     );
-
     event MilestoneApproved(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -349,7 +286,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         bool optimisticPass,
         uint256 timestamp
     );
-
     event MilestoneRejected(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -357,7 +293,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 rejectionWeight,
         uint256 timestamp
     );
-
     event FundsDisbursed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -367,7 +302,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 deliveryDeadline,
         uint256 timestamp
     );
-
     event ReceiptConfirmed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -376,7 +310,6 @@ contract TrustFund is ReentrancyGuard, Pausable {
         bytes32 deliveryProofHash,
         uint256 timestamp
     );
-
     event DeliveryOverdueFlagged(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -384,118 +317,160 @@ contract TrustFund is ReentrancyGuard, Pausable {
         address flaggedBy,
         uint256 timestamp
     );
-
+    event MilestoneUnconfirmed(
+        uint256 indexed campaignId,
+        uint256 indexed milestoneId,
+        address indexed vendor,
+        address beneficiary,
+        uint256 timestamp
+    );
     event RefundClaimed(
         uint256 indexed campaignId,
         address indexed donor,
         uint256 amount,
         uint256 timestamp
     );
+    event UnclaimedFundsSwept(
+        uint256 indexed campaignId,
+        address indexed treasury,
+        address token,
+        uint256 amount,
+        uint256 timestamp
+    );
+    event ForfeitedBondsWithdrawn(address indexed to, uint256 amount);
 
     // =========================================================================
     // Modifiers & Constructor
     // =========================================================================
 
     modifier onlyAdmin() {
-        _onlyAdmin();
-        _;
-    }
-
-    modifier onlyVerifier() {
-        _onlyVerifier();
-        _;
-    }
-
-    function _onlyAdmin() internal view {
         if (!registry.isAdmin(msg.sender)) revert Unauthorized();
+        _;
     }
 
-    function _onlyVerifier() internal view {
-        if (!registry.isVerifier(msg.sender)) revert Unauthorized();
+    modifier onlyPauser() {
+        if (!registry.isPauser(msg.sender)) revert Unauthorized();
+        _;
+    }
+
+    modifier onlyInvoiceVerifier() {
+        if (!registry.isInvoiceVerifier(msg.sender)) revert Unauthorized();
+        _;
     }
 
     constructor(address registryAddress) {
         if (registryAddress == address(0)) revert EmptyInput();
-        registry = IRecipientRegistry(registryAddress);
+        registry = IRecipientRegistryLib(registryAddress);
+    }
+
+    function DOMAIN_SEPARATOR() public view returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    EIP712_DOMAIN_TYPEHASH,
+                    EIP712_NAME_HASH,
+                    EIP712_VERSION_HASH,
+                    block.chainid,
+                    address(this)
+                )
+            );
     }
 
     // =========================================================================
-    // Admin / Verifier Controls
+    // Admin / Pauser / Invoice Verifier Controls
     // =========================================================================
 
-    function pause() external onlyAdmin {
+    function pause() external onlyPauser {
         _pause();
     }
 
-    function unpause() external onlyAdmin {
+    function unpause() external onlyPauser {
         _unpause();
+    }
+
+    function withdrawForfeitedBonds(address payable to) external onlyAdmin nonReentrant {
+        if (to == address(0)) revert EmptyInput();
+        uint256 amount = _disputes.forfeitedBonds;
+        if (amount == 0) revert NothingToRefund();
+        _disputes.forfeitedBonds = 0;
+        TrustFundLib.transferAsset(address(0), to, amount);
+        emit ForfeitedBondsWithdrawn(to, amount);
+    }
+
+    function sweepUnclaimedAndDust(uint256 campaignId, address payable treasury)
+        external
+        onlyAdmin
+        nonReentrant
+    {
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.sweepUnclaimedAndDust(
+            campaign,
+            _campaignMeta[campaignId],
+            _effectiveStatus(campaignId),
+            treasury
+        );
+    }
+
+    function claimFlagBondRefund() external nonReentrant {
+        uint256 amount = _disputes.claimableBonds[msg.sender];
+        if (amount == 0) revert NothingToRefund();
+        _disputes.claimableBonds[msg.sender] = 0;
+        TrustFundLib.transferAsset(address(0), payable(msg.sender), amount);
     }
 
     function approveCampaign(
         uint256 campaignId,
         string calldata dueDiligenceCID,
         bytes32 dueDiligenceHash
-    ) external onlyVerifier whenNotPaused {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        if (campaign.status != CampaignStatus.Pending) {
-            revert InvalidCampaignStatus(campaign.status, CampaignStatus.Pending);
-        }
-        if (block.timestamp >= campaign.deadline) revert CampaignExpired();
-        if (bytes(dueDiligenceCID).length == 0 || dueDiligenceHash == bytes32(0)) {
-            revert EmptyInput();
-        }
-
-        for (uint256 i = 0; i < campaign.milestoneCount; i++) {
-            Milestone storage m = _milestones[campaignId][i];
-            if (!m.beneficiaryAccepted) revert BeneficiaryConsentPending(i);
-            if (!registry.isActiveVendor(m.vendor)) revert VendorNotVerified(m.vendor);
-            if (!registry.isActiveBeneficiary(m.beneficiary)) {
-                revert BeneficiaryNotVerified(m.beneficiary);
-            }
-        }
-
-        campaign.status = CampaignStatus.Active;
-        campaign.dueDiligenceCID = dueDiligenceCID;
-        campaign.dueDiligenceHash = dueDiligenceHash;
-
-        emit CampaignApproved(
-            campaignId,
-            msg.sender,
+    ) external onlyInvoiceVerifier whenNotPaused {
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.approveCampaign(
+            campaign,
+            _milestones[campaignId],
+            address(registry),
             dueDiligenceCID,
-            dueDiligenceHash,
-            block.timestamp
+            dueDiligenceHash
         );
     }
 
     function cancelCampaign(uint256 campaignId, string calldata reason)
         external
-        onlyVerifier
+        onlyInvoiceVerifier
     {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        CampaignStatus eff = _effectiveStatus(campaignId);
-        if (eff != CampaignStatus.Pending && eff != CampaignStatus.Active) {
-            revert InvalidCampaignStatus(eff, CampaignStatus.Active);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.CampaignStatus eff = _effectiveStatus(campaignId);
+        if (
+            eff != TrustFundLib.CampaignStatus.Pending &&
+            eff != TrustFundLib.CampaignStatus.Active
+        ) {
+            revert InvalidCampaignStatus(eff, TrustFundLib.CampaignStatus.Active);
         }
         if (bytes(reason).length == 0) revert EmptyInput();
+        TrustFundLib.checkLen(reason, 512);
 
-        campaign.status = CampaignStatus.Cancelled;
+        campaign.status = TrustFundLib.CampaignStatus.Cancelled;
         campaign.cancelReason = reason;
+        if (_campaignMeta[campaignId].refundOpenedAt == 0) {
+            _campaignMeta[campaignId].refundOpenedAt = block.timestamp;
+        }
         emit CampaignCancelled(campaignId, msg.sender, reason, block.timestamp);
     }
 
     function verifierEndorseMilestone(uint256 campaignId, uint256 milestoneId)
         external
-        onlyVerifier
         whenNotPaused
     {
         _requireActive(campaignId);
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (milestone.status != MilestoneStatus.Voting) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Voting);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        if (milestone.status != TrustFundLib.MilestoneStatus.Voting) {
+            revert InvalidMilestoneStatus(milestone.status, TrustFundLib.MilestoneStatus.Voting);
         }
-        if (!registry.isActiveVendor(milestone.vendor)) {
-            revert VendorNotVerified(milestone.vendor);
-        }
+        (uint8 code, address culprit) = registry.checkEndorsement(
+            milestone.vendor,
+            milestone.beneficiary,
+            msg.sender
+        );
+        TrustFundLib.revertOnPairCode(code, culprit);
 
         milestone.verifierEndorsed = true;
         emit MilestoneEndorsedByVerifier(
@@ -507,36 +482,23 @@ contract TrustFund is ReentrancyGuard, Pausable {
         );
     }
 
-    /**
-     * @notice Verifier resolves a donor-flagged dispute on a milestone.
-     *         If dismissFlag=false while Voting, rejects the milestone immediately.
-     */
     function resolveFlag(
         uint256 campaignId,
         uint256 milestoneId,
         bool dismissFlag,
         string calldata resolutionNote
-    ) external onlyVerifier {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (!milestone.flagged) revert MilestoneNotFlagged();
-        if (bytes(resolutionNote).length == 0) revert EmptyInput();
-
-        milestone.flagged = false;
-        milestone.flagReason = "";
-
-        emit MilestoneFlagResolved(
-            campaignId,
-            milestoneId,
-            msg.sender,
+    ) external onlyInvoiceVerifier whenNotPaused nonReentrant {
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.resolveFlag(
+            _disputes,
+            campaign,
+            _campaignMeta[campaignId],
+            milestone,
+            address(registry),
             dismissFlag,
-            resolutionNote,
-            block.timestamp
+            resolutionNote
         );
-
-        if (!dismissFlag && milestone.status == MilestoneStatus.Voting) {
-            _handleMilestoneRejection(campaign, milestone);
-        }
     }
 
     // =========================================================================
@@ -549,133 +511,40 @@ contract TrustFund is ReentrancyGuard, Pausable {
         string calldata description,
         string calldata category,
         string calldata metadataCID,
+        address token,
         uint256 goalAmount,
         uint256 durationSeconds,
         uint256 executionDurationSeconds,
-        MilestoneInput[] calldata milestonesInput
+        TrustFundLib.MilestoneInput[] calldata milestonesInput
     ) external whenNotPaused returns (uint256 campaignId) {
-        if (
-            bytes(organizerName).length == 0 ||
-            bytes(title).length == 0 ||
-            bytes(description).length == 0 ||
-            bytes(category).length == 0
-        ) revert EmptyInput();
-        if (goalAmount == 0) revert InvalidAmount();
-        if (durationSeconds < 60 || durationSeconds > MAX_DURATION) revert InvalidDeadline();
-        if (
-            executionDurationSeconds < MIN_EXECUTION_DURATION ||
-            executionDurationSeconds > MAX_EXECUTION_DURATION
-        ) revert InvalidExecutionDuration();
-        if (milestonesInput.length == 0 || milestonesInput.length > MAX_MILESTONES) {
-            revert InvalidMilestoneCount();
-        }
-
-        uint256 milestoneSum = 0;
-        for (uint256 i = 0; i < milestonesInput.length; i++) {
-            MilestoneInput calldata m = milestonesInput[i];
-            if (bytes(m.title).length == 0) revert EmptyInput();
-            if (m.amount == 0) revert InvalidAmount();
-            if (m.vendor == msg.sender || m.beneficiary == msg.sender) {
-                revert SelfDealingNotAllowed();
-            }
-            if (!registry.isActiveVendor(m.vendor)) revert VendorNotVerified(m.vendor);
-            if (!registry.isActiveBeneficiary(m.beneficiary)) {
-                revert BeneficiaryNotVerified(m.beneficiary);
-            }
-            milestoneSum += m.amount;
-        }
-
-        if (milestoneSum != goalAmount) {
-            revert MilestoneSumMismatch(milestoneSum, goalAmount);
-        }
-
         campaignId = ++campaignCount;
-        uint256 deadline = block.timestamp + durationSeconds;
-        uint256 executionDeadline = deadline + executionDurationSeconds;
-
-        _campaigns[campaignId] = Campaign({
-            id: campaignId,
-            organizer: msg.sender,
-            organizerName: organizerName,
-            title: title,
-            description: description,
-            category: category,
-            metadataCID: metadataCID,
-            dueDiligenceCID: "",
-            dueDiligenceHash: bytes32(0),
-            goalAmount: goalAmount,
-            raisedAmount: 0,
-            disbursedAmount: 0,
-            refundedAmount: 0,
-            createdAt: block.timestamp,
-            deadline: deadline,
-            executionDeadline: executionDeadline,
-            deadlineExtended: false,
-            status: CampaignStatus.Pending,
-            milestoneCount: milestonesInput.length,
-            donorCount: 0,
-            cancelVoteWeight: 0,
-            cancelReason: ""
-        });
-
-        for (uint256 i = 0; i < milestonesInput.length; i++) {
-            MilestoneInput calldata m = milestonesInput[i];
-            _milestones[campaignId][i] = Milestone({
-                id: i,
-                title: m.title,
-                description: m.description,
-                amount: m.amount,
-                requestedAmount: 0,
-                disbursedAmount: 0,
-                vendor: m.vendor,
-                beneficiary: m.beneficiary,
-                beneficiaryAccepted: false,
-                requestProofCID: "",
-                requestProofHash: bytes32(0),
-                deliveryProofCID: "",
-                deliveryProofHash: bytes32(0),
-                snapshotDonationId: 0,
-                snapshotRaised: 0,
-                approvalWeight: 0,
-                rejectionWeight: 0,
-                voteRound: 1,
-                voteDeadline: 0,
-                deliveryDeadline: 0,
-                verifierEndorsed: false,
-                flagged: false,
-                flagReason: "",
-                deliveryOverdueFlagged: false,
-                status: MilestoneStatus.Locked,
-                requestedAt: 0,
-                disbursedAt: 0,
-                confirmedAt: 0
-            });
-        }
-
-        emit CampaignCreated(
+        TrustFundLib.createCampaign(
+            _campaigns,
+            _milestones,
+            address(registry),
             campaignId,
-            msg.sender,
+            organizerName,
             title,
+            description,
+            category,
+            metadataCID,
+            token,
             goalAmount,
-            deadline,
-            executionDeadline,
-            milestonesInput.length
+            durationSeconds,
+            executionDurationSeconds,
+            milestonesInput
         );
     }
 
-    /**
-     * @notice Beneficiary explicitly consents to participating in a pending campaign milestone.
-     *         Eliminates unauthorized impersonation of reputable organizations.
-     */
     function acceptMilestoneAssignment(uint256 campaignId, uint256 milestoneId)
         external
         whenNotPaused
     {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        if (campaign.status != CampaignStatus.Pending) {
-            revert InvalidCampaignStatus(campaign.status, CampaignStatus.Pending);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        if (campaign.status != TrustFundLib.CampaignStatus.Pending) {
+            revert InvalidCampaignStatus(campaign.status, TrustFundLib.CampaignStatus.Pending);
         }
-        Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
         if (msg.sender != m.beneficiary) revert Unauthorized();
         if (m.beneficiaryAccepted) revert AlreadyAccepted();
 
@@ -684,23 +553,45 @@ contract TrustFund is ReentrancyGuard, Pausable {
     }
 
     /**
-     * @notice Beneficiary declines an unauthorized assignment, immediately cancelling the pending campaign.
+     * @notice Gasless Beneficiary consent: Beneficiary with 0 ETH signs EIP-712 MilestoneConsent
+     *         off-chain and any relayer/paymaster submits it on-chain.
      */
+    function acceptMilestoneAssignmentBySig(
+        uint256 campaignId,
+        uint256 milestoneId,
+        uint256 sigDeadline,
+        bytes calldata beneficiarySignature
+    ) external whenNotPaused {
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.acceptMilestoneAssignmentBySig(
+            campaign,
+            m,
+            DOMAIN_SEPARATOR(),
+            sigDeadline,
+            beneficiarySignature
+        );
+    }
+
     function declineMilestoneAssignment(
         uint256 campaignId,
         uint256 milestoneId,
         string calldata reason
     ) external whenNotPaused {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        if (campaign.status != CampaignStatus.Pending) {
-            revert InvalidCampaignStatus(campaign.status, CampaignStatus.Pending);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        if (campaign.status != TrustFundLib.CampaignStatus.Pending) {
+            revert InvalidCampaignStatus(campaign.status, TrustFundLib.CampaignStatus.Pending);
         }
-        Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
         if (msg.sender != m.beneficiary) revert Unauthorized();
         if (bytes(reason).length == 0) revert EmptyInput();
+        TrustFundLib.checkLen(reason, 512);
 
-        campaign.status = CampaignStatus.Cancelled;
+        campaign.status = TrustFundLib.CampaignStatus.Cancelled;
         campaign.cancelReason = reason;
+        if (_campaignMeta[campaignId].refundOpenedAt == 0) {
+            _campaignMeta[campaignId].refundOpenedAt = block.timestamp;
+        }
 
         emit MilestoneAssignmentDeclined(
             campaignId,
@@ -713,7 +604,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
     }
 
     function extendDeadline(uint256 campaignId, uint256 extraSeconds) external whenNotPaused {
-        Campaign storage campaign = _requireActive(campaignId);
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
         if (msg.sender != campaign.organizer) revert Unauthorized();
         if (campaign.deadlineExtended) revert DeadlineAlreadyExtended();
         if (block.timestamp > campaign.deadline) revert CampaignExpired();
@@ -735,7 +626,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
     }
 
     // =========================================================================
-    // Donations & Collective Donor Governance
+    // Dual-Asset Donations (ETH & ERC-20 Stablecoin) + Governance
     // =========================================================================
 
     function donate(uint256 campaignId, string calldata message)
@@ -744,26 +635,51 @@ contract TrustFund is ReentrancyGuard, Pausable {
         whenNotPaused
         returns (uint256 donationId)
     {
-        Campaign storage campaign = _requireActive(campaignId);
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
+        if (campaign.token != address(0)) revert InvalidAssetPath();
+        return _recordDonation(campaign, campaignId, msg.value, message);
+    }
+
+    function donateToken(uint256 campaignId, uint256 amount, string calldata message)
+        external
+        nonReentrant
+        whenNotPaused
+        returns (uint256 donationId)
+    {
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
+        if (campaign.token == address(0)) revert InvalidAssetPath();
+        if (amount == 0) revert InvalidAmount();
+        uint256 received = TrustFundLib.pullERC20(campaign.token, msg.sender, amount);
+        return _recordDonation(campaign, campaignId, received, message);
+    }
+
+    function _recordDonation(
+        TrustFundLib.Campaign storage campaign,
+        uint256 campaignId,
+        uint256 amount,
+        string calldata message
+    ) internal returns (uint256 donationId) {
         if (block.timestamp > campaign.deadline) revert CampaignExpired();
-        if (msg.value < MIN_DONATION) revert DonationBelowMinimum(MIN_DONATION);
+        uint256 minAmt = registry.getTokenMinDonation(campaign.token);
+        if (amount < minAmt) revert DonationBelowMinimum(minAmt);
         if (_allMilestonesDisbursed(campaignId)) revert AllMilestonesAlreadyDisbursed();
+        TrustFundLib.checkLen(message, 160);
 
         if (donorContributions[campaignId][msg.sender] == 0) {
             _campaignDonors[campaignId].push(msg.sender);
             campaign.donorCount++;
         }
 
-        uint256 newContribution = donorContributions[campaignId][msg.sender] + msg.value;
+        uint256 newContribution = donorContributions[campaignId][msg.sender] + amount;
         donorContributions[campaignId][msg.sender] = newContribution;
-        campaign.raisedAmount += msg.value;
+        campaign.raisedAmount += amount;
 
         donationId = ++donationCount;
         _donations[donationId] = Donation({
             donationId: donationId,
             campaignId: campaignId,
             donor: msg.sender,
-            amount: msg.value,
+            amount: amount,
             timestamp: block.timestamp,
             message: message
         });
@@ -779,18 +695,26 @@ contract TrustFund is ReentrancyGuard, Pausable {
         _campaignDonationIds[campaignId].push(donationId);
         _donorDonationIds[msg.sender].push(donationId);
 
+        // N7: Permanently pin governance snapshot at the exact donation that first reaches 100% goal
+        TrustFundLib.CampaignMeta storage meta = _campaignMeta[campaignId];
+        if (meta.goalReachedDonationId == 0 && campaign.raisedAmount >= campaign.goalAmount) {
+            meta.goalReachedDonationId = donationId;
+            meta.goalReachedRaised = campaign.raisedAmount;
+            meta.goalReachedDonorCount = campaign.donorCount;
+        }
+
         emit DonationReceived(
             donationId,
             campaignId,
             msg.sender,
-            msg.value,
+            amount,
             message,
             block.timestamp
         );
     }
 
     function voteToCancel(uint256 campaignId) external whenNotPaused {
-        Campaign storage campaign = _requireActive(campaignId);
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
         if (donorContributions[campaignId][msg.sender] == 0) revert NotACampaignDonor();
         if (hasVotedToCancel[campaignId][msg.sender]) revert AlreadyVotedToCancel();
 
@@ -815,8 +739,11 @@ contract TrustFund is ReentrancyGuard, Pausable {
             campaign.cancelVoteWeight * BPS_DENOMINATOR >=
             campaign.raisedAmount * CANCEL_QUORUM_BPS
         ) {
-            campaign.status = CampaignStatus.Cancelled;
-            campaign.cancelReason = "Cancelled by Donor Supermajority (>= 66% matured weight)";
+            campaign.status = TrustFundLib.CampaignStatus.Cancelled;
+            campaign.cancelReason = "Cancelled by Donor Supermajority";
+            if (_campaignMeta[campaignId].refundOpenedAt == 0) {
+                _campaignMeta[campaignId].refundOpenedAt = block.timestamp;
+            }
             emit CampaignCancelled(
                 campaignId,
                 msg.sender,
@@ -826,35 +753,25 @@ contract TrustFund is ReentrancyGuard, Pausable {
         }
     }
 
-    /**
-     * @notice Allows any campaign donor to flag a suspicious milestone for Verifier review.
-     *         Blocks Optimistic Pass until resolved.
-     */
     function flagMilestone(
         uint256 campaignId,
         uint256 milestoneId,
         string calldata reason
-    ) external whenNotPaused {
+    ) external payable whenNotPaused {
         _getCampaignStorage(campaignId);
-        if (donorContributions[campaignId][msg.sender] == 0) revert NotACampaignDonor();
-        if (bytes(reason).length == 0) revert EmptyInput();
-
-        Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
-        if (
-            m.status != MilestoneStatus.Voting &&
-            m.status != MilestoneStatus.Approved &&
-            m.status != MilestoneStatus.Disbursed
-        ) {
-            revert InvalidMilestoneStatus(m.status, MilestoneStatus.Voting);
-        }
-
-        m.flagged = true;
-        m.flagReason = reason;
-        emit MilestoneFlagged(campaignId, milestoneId, msg.sender, reason, block.timestamp);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.flagMilestone(
+            _disputes,
+            m,
+            campaignId,
+            milestoneId,
+            donorContributions[campaignId][msg.sender],
+            reason
+        );
     }
 
     // =========================================================================
-    // Milestone Governance, Actual Invoice Payout & Beneficiary Cross-Verification
+    // Milestone Governance, EIP-712 Invoice/Delivery & Overdue Exit
     // =========================================================================
 
     function requestMilestoneRelease(
@@ -862,63 +779,25 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 milestoneId,
         uint256 requestedAmount,
         string calldata proofCID,
-        bytes32 proofHash
+        bytes32 proofHash,
+        uint256 sigDeadline,
+        bytes calldata vendorSignature
     ) external whenNotPaused {
-        Campaign storage campaign = _requireActive(campaignId);
-        if (msg.sender != campaign.organizer) revert Unauthorized();
-        if (campaign.raisedAmount < campaign.goalAmount) revert GoalNotYetMet();
-        if (bytes(proofCID).length == 0 || proofHash == bytes32(0)) revert EmptyInput();
-        if (requestedAmount == 0) revert InvalidAmount();
-
-        if (_hasActiveVotingMilestone(campaignId)) revert AnotherMilestoneVoting();
-        for (uint256 i = 0; i < milestoneId; i++) {
-            MilestoneStatus prevStatus = _milestones[campaignId][i].status;
-            if (
-                prevStatus != MilestoneStatus.Disbursed &&
-                prevStatus != MilestoneStatus.Confirmed
-            ) {
-                revert PreviousMilestoneNotDisbursed();
-            }
-        }
-
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (milestone.status != MilestoneStatus.Locked) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Locked);
-        }
-        if (!registry.isActiveVendor(milestone.vendor)) {
-            revert VendorNotVerified(milestone.vendor);
-        }
-
-        uint256 maxAllowed = _computeMilestoneMaxBudget(campaignId, milestoneId);
-        if (requestedAmount > maxAllowed) {
-            revert RequestedAmountExceedsCap(requestedAmount, maxAllowed);
-        }
-
-        milestone.requestedAmount = requestedAmount;
-        milestone.requestProofCID = proofCID;
-        milestone.requestProofHash = proofHash;
-        milestone.snapshotDonationId = donationCount;
-        milestone.snapshotRaised = campaign.raisedAmount;
-        milestone.approvalWeight = 0;
-        milestone.rejectionWeight = 0;
-        milestone.verifierEndorsed = false;
-        milestone.flagged = false;
-        milestone.flagReason = "";
-        milestone.voteDeadline = block.timestamp + VOTE_WINDOW;
-        milestone.status = MilestoneStatus.Voting;
-        milestone.requestedAt = block.timestamp;
-
-        emit MilestoneRequested(
-            campaignId,
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
+        _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.requestMilestoneRelease(
+            campaign,
+            _campaignMeta[campaignId],
+            _milestones[campaignId],
+            address(registry),
+            DOMAIN_SEPARATOR(),
+            donationCount,
             milestoneId,
-            msg.sender,
             requestedAmount,
-            milestone.voteRound,
-            milestone.voteDeadline,
-            milestone.snapshotRaised,
             proofCID,
             proofHash,
-            block.timestamp
+            sigDeadline,
+            vendorSignature
         );
     }
 
@@ -927,18 +806,14 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 milestoneId,
         bool approve
     ) external whenNotPaused {
-        Campaign storage campaign = _requireActive(campaignId);
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (milestone.status != MilestoneStatus.Voting) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Voting);
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        if (milestone.status != TrustFundLib.MilestoneStatus.Voting) {
+            revert InvalidMilestoneStatus(milestone.status, TrustFundLib.MilestoneStatus.Voting);
         }
         if (block.timestamp > milestone.voteDeadline) revert VotingWindowEnded();
 
-        uint256 weight = _getSnapshotContribution(
-            campaignId,
-            msg.sender,
-            milestone.snapshotDonationId
-        );
+        uint256 weight = _effectiveVoterWeight(campaignId, milestone, msg.sender);
         if (weight == 0) revert NotEligibleAtSnapshot();
 
         uint256 currentRound = milestone.voteRound;
@@ -967,7 +842,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
             milestone.approvalWeight * BPS_DENOMINATOR >=
             milestone.snapshotRaised * APPROVAL_THRESHOLD_BPS
         ) {
-            milestone.status = MilestoneStatus.Approved;
+            milestone.status = TrustFundLib.MilestoneStatus.Approved;
             emit MilestoneApproved(
                 campaignId,
                 milestoneId,
@@ -979,7 +854,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
             milestone.rejectionWeight * BPS_DENOMINATOR >
             milestone.snapshotRaised * REJECTION_THRESHOLD_BPS
         ) {
-            _handleMilestoneRejection(campaign, milestone);
+            TrustFundLib.handleMilestoneRejection(campaign, _campaignMeta[campaignId], milestone);
         }
     }
 
@@ -987,27 +862,34 @@ contract TrustFund is ReentrancyGuard, Pausable {
         external
         whenNotPaused
     {
-        Campaign storage campaign = _requireActive(campaignId);
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (milestone.status != MilestoneStatus.Voting) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Voting);
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        if (milestone.status != TrustFundLib.MilestoneStatus.Voting) {
+            revert InvalidMilestoneStatus(milestone.status, TrustFundLib.MilestoneStatus.Voting);
         }
         if (block.timestamp <= milestone.voteDeadline) revert VotingWindowStillOpen();
         if (milestone.flagged) revert MilestoneUnderDispute();
 
-        uint256 totalTurnout = milestone.approvalWeight + milestone.rejectionWeight;
-        bool hasQuorumOrEndorsement = milestone.verifierEndorsed ||
-            (totalTurnout * BPS_DENOMINATOR >=
-                milestone.snapshotRaised * MIN_OPTIMISTIC_QUORUM_BPS);
+        uint256 donorTurnout = milestone.approvalWeight + milestone.rejectionWeight;
+        bool hasMinDonorQuorum = donorTurnout * BPS_DENOMINATOR >=
+            milestone.snapshotRaised * MIN_OPTIMISTIC_QUORUM_BPS;
+
+        uint256 endorsementBonus = milestone.verifierEndorsed
+            ? (milestone.snapshotRaised * VERIFIER_ENDORSEMENT_WEIGHT_BPS) / BPS_DENOMINATOR
+            : 0;
+        uint256 effectiveApproval = milestone.approvalWeight + endorsementBonus;
+        bool meetsOptimisticApproval = effectiveApproval * BPS_DENOMINATOR >=
+            milestone.snapshotRaised * OPTIMISTIC_APPROVAL_THRESHOLD_BPS;
 
         bool vetoed = (milestone.rejectionWeight * BPS_DENOMINATOR >=
             milestone.snapshotRaised * VETO_THRESHOLD_BPS) ||
-            (milestone.rejectionWeight > milestone.approvalWeight);
+            (milestone.rejectionWeight > milestone.approvalWeight) ||
+            milestone.approvalWeight == 0;
 
-        if (vetoed || !hasQuorumOrEndorsement) {
-            _handleMilestoneRejection(campaign, milestone);
+        if (vetoed || !hasMinDonorQuorum || !meetsOptimisticApproval) {
+            TrustFundLib.handleMilestoneRejection(campaign, _campaignMeta[campaignId], milestone);
         } else {
-            milestone.status = MilestoneStatus.Approved;
+            milestone.status = TrustFundLib.MilestoneStatus.Approved;
             emit MilestoneApproved(
                 campaignId,
                 milestoneId,
@@ -1018,119 +900,56 @@ contract TrustFund is ReentrancyGuard, Pausable {
         }
     }
 
-    /**
-     * @notice Releases the exact donor-approved `requestedAmount` directly to the verified Vendor.
-     */
     function releaseMilestoneFunds(uint256 campaignId, uint256 milestoneId)
         external
         nonReentrant
         whenNotPaused
     {
-        Campaign storage campaign = _requireActive(campaignId);
-        if (msg.sender != campaign.organizer && !registry.isVerifier(msg.sender)) {
-            revert Unauthorized();
-        }
-
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (milestone.status != MilestoneStatus.Approved) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Approved);
-        }
-        if (milestone.flagged) revert MilestoneUnderDispute();
-        if (!registry.isActiveVendor(milestone.vendor)) {
-            revert VendorNotVerified(milestone.vendor);
-        }
-
-        uint256 payout = milestone.requestedAmount;
-        uint256 availableEscrow = campaign.raisedAmount - campaign.disbursedAmount;
-        if (availableEscrow < payout) {
-            revert InsufficientEscrowBalance(availableEscrow, payout);
-        }
-
-        uint256 deliveryDeadline = block.timestamp + DELIVERY_WINDOW;
-
-        // Effects before Interactions (CEI)
-        milestone.status = MilestoneStatus.Disbursed;
-        milestone.disbursedAmount = payout;
-        milestone.disbursedAt = block.timestamp;
-        milestone.deliveryDeadline = deliveryDeadline;
-        campaign.disbursedAmount += payout;
-
-        (bool success, ) = milestone.vendor.call{value: payout}("");
-        if (!success) revert TransferFailed();
-
-        emit FundsDisbursed(
-            campaignId,
-            milestoneId,
-            milestone.vendor,
-            milestone.beneficiary,
-            payout,
-            deliveryDeadline,
-            block.timestamp
+        TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.releaseMilestoneFunds(
+            campaign,
+            milestone,
+            address(registry),
+            DELIVERY_WINDOW
         );
     }
 
-    /**
-     * @notice Independent Beneficiary confirms physical receipt of goods/works delivered by Vendor.
-     */
     function confirmReceipt(
         uint256 campaignId,
         uint256 milestoneId,
         string calldata deliveryProofCID,
-        bytes32 deliveryProofHash
+        bytes32 deliveryProofHash,
+        uint256 sigDeadline,
+        bytes calldata beneficiarySignature
     ) external whenNotPaused {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-
-        if (msg.sender != milestone.beneficiary) revert Unauthorized();
-        if (milestone.status != MilestoneStatus.Disbursed) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Disbursed);
-        }
-        if (bytes(deliveryProofCID).length == 0 || deliveryProofHash == bytes32(0)) {
-            revert EmptyInput();
-        }
-
-        milestone.deliveryProofCID = deliveryProofCID;
-        milestone.deliveryProofHash = deliveryProofHash;
-        milestone.status = MilestoneStatus.Confirmed;
-        milestone.confirmedAt = block.timestamp;
-
-        emit ReceiptConfirmed(
-            campaignId,
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.confirmReceipt(
+            campaign,
+            _campaignMeta[campaignId],
+            _milestones[campaignId],
+            DOMAIN_SEPARATOR(),
             milestoneId,
-            msg.sender,
             deliveryProofCID,
             deliveryProofHash,
-            block.timestamp
+            sigDeadline,
+            beneficiarySignature
         );
-
-        if (campaign.status == CampaignStatus.Active) {
-            bool allConfirmed = true;
-            for (uint256 i = 0; i < campaign.milestoneCount; i++) {
-                if (_milestones[campaignId][i].status != MilestoneStatus.Confirmed) {
-                    allConfirmed = false;
-                    break;
-                }
-            }
-            if (allConfirmed) {
-                campaign.status = CampaignStatus.Completed;
-                emit CampaignCompleted(
-                    campaignId,
-                    campaign.disbursedAmount,
-                    block.timestamp
-                );
-            }
-        }
     }
 
     function flagOverdueDelivery(uint256 campaignId, uint256 milestoneId) external whenNotPaused {
         _getCampaignStorage(campaignId);
-        if (!registry.isVerifier(msg.sender) && donorContributions[campaignId][msg.sender] == 0) {
+        if (
+            !registry.isInvoiceVerifier(msg.sender) &&
+            donorContributions[campaignId][msg.sender] == 0
+        ) {
             revert Unauthorized();
         }
 
-        Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
-        if (milestone.status != MilestoneStatus.Disbursed) {
-            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Disbursed);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        if (milestone.status != TrustFundLib.MilestoneStatus.Disbursed) {
+            revert InvalidMilestoneStatus(milestone.status, TrustFundLib.MilestoneStatus.Disbursed);
         }
         if (milestone.deliveryOverdueFlagged) revert DeliveryAlreadyFlagged();
         if (
@@ -1141,10 +960,8 @@ contract TrustFund is ReentrancyGuard, Pausable {
         }
 
         milestone.deliveryOverdueFlagged = true;
-        registry.suspendByProtocol(
-            milestone.vendor,
-            "Auto-suspended: overdue delivery confirmation"
-        );
+        milestone.status = TrustFundLib.MilestoneStatus.Disputed;
+        registry.suspendByProtocol(milestone.vendor, "Overdue delivery");
 
         emit DeliveryOverdueFlagged(
             campaignId,
@@ -1155,19 +972,39 @@ contract TrustFund is ReentrancyGuard, Pausable {
         );
     }
 
+    function finalizeOverdueMilestone(uint256 campaignId, uint256 milestoneId)
+        external
+        whenNotPaused
+    {
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.Milestone storage milestone = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.finalizeOverdueMilestone(
+            campaign,
+            _campaignMeta[campaignId],
+            milestone,
+            address(registry)
+        );
+    }
+
     // =========================================================================
-    // Refunds (Cancelled, Failed, OR Unspent Savings after Completed)
+    // Refunds (90-Day Window + Unspent Savings / Overfunding Surplus)
     // =========================================================================
 
     function finalizeExpiredCampaign(uint256 campaignId) public {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        if (campaign.status != CampaignStatus.Active) {
-            revert InvalidCampaignStatus(campaign.status, CampaignStatus.Active);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        if (campaign.status != TrustFundLib.CampaignStatus.Active) {
+            revert InvalidCampaignStatus(campaign.status, TrustFundLib.CampaignStatus.Active);
         }
-        if (_effectiveStatus(campaignId) != CampaignStatus.Failed) {
+        if (_effectiveStatus(campaignId) != TrustFundLib.CampaignStatus.Failed) {
             revert CampaignNotExpired();
         }
-        campaign.status = CampaignStatus.Failed;
+        campaign.status = TrustFundLib.CampaignStatus.Failed;
+        if (_campaignMeta[campaignId].refundOpenedAt == 0) {
+            _campaignMeta[campaignId].refundOpenedAt = block.timestamp > campaign.deadline &&
+                campaign.raisedAmount < campaign.goalAmount
+                ? campaign.deadline
+                : campaign.executionDeadline;
+        }
         emit CampaignFailed(
             campaignId,
             campaign.raisedAmount,
@@ -1177,13 +1014,20 @@ contract TrustFund is ReentrancyGuard, Pausable {
     }
 
     function claimRefund(uint256 campaignId) external nonReentrant {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.CampaignMeta storage meta = _campaignMeta[campaignId];
 
         if (
-            campaign.status == CampaignStatus.Active &&
-            _effectiveStatus(campaignId) == CampaignStatus.Failed
+            campaign.status == TrustFundLib.CampaignStatus.Active &&
+            _effectiveStatus(campaignId) == TrustFundLib.CampaignStatus.Failed
         ) {
-            campaign.status = CampaignStatus.Failed;
+            campaign.status = TrustFundLib.CampaignStatus.Failed;
+            if (meta.refundOpenedAt == 0) {
+                meta.refundOpenedAt = block.timestamp > campaign.deadline &&
+                    campaign.raisedAmount < campaign.goalAmount
+                    ? campaign.deadline
+                    : campaign.executionDeadline;
+            }
             emit CampaignFailed(
                 campaignId,
                 campaign.raisedAmount,
@@ -1192,15 +1036,20 @@ contract TrustFund is ReentrancyGuard, Pausable {
             );
         }
 
-        bool isCompletedWithSavings = (campaign.status == CampaignStatus.Completed &&
+        bool isCompletedWithSavings = (campaign.status == TrustFundLib.CampaignStatus.Completed &&
             campaign.raisedAmount > campaign.disbursedAmount);
 
         if (
-            campaign.status != CampaignStatus.Cancelled &&
-            campaign.status != CampaignStatus.Failed &&
+            campaign.status != TrustFundLib.CampaignStatus.Cancelled &&
+            campaign.status != TrustFundLib.CampaignStatus.Failed &&
             !isCompletedWithSavings
         ) {
             revert RefundNotAvailable();
+        }
+
+        uint256 deadline = _refundDeadline(campaignId);
+        if (meta.dustSwept || (deadline > 0 && block.timestamp > deadline)) {
+            revert RefundWindowClosed(deadline);
         }
 
         if (hasClaimedRefund[campaignId][msg.sender]) revert RefundAlreadyClaimed();
@@ -1215,36 +1064,78 @@ contract TrustFund is ReentrancyGuard, Pausable {
         if (refundAmount == 0) revert NothingToRefund();
 
         hasClaimedRefund[campaignId][msg.sender] = true;
+        meta.claimedRefundCount++;
         campaign.refundedAmount += refundAmount;
 
-        (bool success, ) = payable(msg.sender).call{value: refundAmount}("");
-        if (!success) revert TransferFailed();
+        TrustFundLib.transferAsset(campaign.token, payable(msg.sender), refundAmount);
 
         emit RefundClaimed(campaignId, msg.sender, refundAmount, block.timestamp);
     }
 
     // =========================================================================
-    // View Functions
+    // View Functions (All Array Views Have Paginated Endpoints)
     // =========================================================================
 
-    function getEffectiveStatus(uint256 campaignId) external view returns (CampaignStatus) {
+    function getCampaignMeta(uint256 campaignId)
+        external
+        view
+        returns (TrustFundLib.CampaignMeta memory meta, uint256 refundDeadline)
+    {
+        _getCampaignStorage(campaignId);
+        meta = _campaignMeta[campaignId];
+        refundDeadline = _refundDeadline(campaignId);
+    }
+
+    function getMilestoneDisputeInfo(uint256 campaignId, uint256 milestoneId)
+        external
+        view
+        returns (
+            address flagger,
+            uint256 bond,
+            uint256 lastResolvedAt,
+            uint256 nextFlagAvailableAt
+        )
+    {
+        flagger = _disputes.flagger[campaignId][milestoneId];
+        bond = _disputes.flagBond[campaignId][milestoneId];
+        lastResolvedAt = _disputes.lastFlagResolvedAt[campaignId][milestoneId];
+        nextFlagAvailableAt = lastResolvedAt == 0 ? 0 : lastResolvedAt + FLAG_COOLDOWN;
+    }
+
+    function forfeitedFlagBonds() external view returns (uint256) {
+        return _disputes.forfeitedBonds;
+    }
+
+    function claimableFlagBonds(address donor) external view returns (uint256) {
+        return _disputes.claimableBonds[donor];
+    }
+
+    function getEffectiveStatus(uint256 campaignId)
+        external
+        view
+        returns (TrustFundLib.CampaignStatus)
+    {
         _getCampaignStorage(campaignId);
         return _effectiveStatus(campaignId);
     }
 
-    function getCampaign(uint256 campaignId) external view returns (Campaign memory c) {
+    function getCampaign(uint256 campaignId)
+        external
+        view
+        returns (TrustFundLib.Campaign memory c)
+    {
         c = _getCampaignStorage(campaignId);
         c.status = _effectiveStatus(campaignId);
     }
 
-    function getAllCampaigns() external view returns (Campaign[] memory list) {
+    function getAllCampaigns() external view returns (TrustFundLib.Campaign[] memory list) {
         (list, ) = _getCampaignsPaginated(0, campaignCount);
     }
 
     function getCampaignsPaginated(uint256 offset, uint256 limit)
         external
         view
-        returns (Campaign[] memory list, uint256 total)
+        returns (TrustFundLib.Campaign[] memory list, uint256 total)
     {
         return _getCampaignsPaginated(offset, limit);
     }
@@ -1252,10 +1143,10 @@ contract TrustFund is ReentrancyGuard, Pausable {
     function getCampaignMilestones(uint256 campaignId)
         external
         view
-        returns (Milestone[] memory list)
+        returns (TrustFundLib.Milestone[] memory list)
     {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        list = new Milestone[](campaign.milestoneCount);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        list = new TrustFundLib.Milestone[](campaign.milestoneCount);
         for (uint256 i = 0; i < campaign.milestoneCount; i++) {
             list[i] = _milestones[campaignId][i];
         }
@@ -1266,9 +1157,9 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 milestoneId,
         address donor
     ) external view returns (uint256) {
-        Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
         if (m.snapshotDonationId == 0) return 0;
-        return _getSnapshotContribution(campaignId, donor, m.snapshotDonationId);
+        return _effectiveVoterWeight(campaignId, m, donor);
     }
 
     function getEligibleCancelWeight(uint256 campaignId, address donor)
@@ -1286,14 +1177,39 @@ contract TrustFund is ReentrancyGuard, Pausable {
     function getCampaignDonations(uint256 campaignId)
         external
         view
-        returns (Donation[] memory)
+        returns (Donation[] memory list)
     {
         _getCampaignStorage(campaignId);
-        return _readDonations(_campaignDonationIds[campaignId]);
+        (list, ) = _readDonationsPaginated(
+            _campaignDonationIds[campaignId],
+            0,
+            _campaignDonationIds[campaignId].length
+        );
     }
 
-    function getDonorDonations(address donor) external view returns (Donation[] memory) {
-        return _readDonations(_donorDonationIds[donor]);
+    function getCampaignDonationsPaginated(uint256 campaignId, uint256 offset, uint256 limit)
+        external
+        view
+        returns (Donation[] memory list, uint256 total)
+    {
+        _getCampaignStorage(campaignId);
+        return _readDonationsPaginated(_campaignDonationIds[campaignId], offset, limit);
+    }
+
+    function getDonorDonations(address donor) external view returns (Donation[] memory list) {
+        (list, ) = _readDonationsPaginated(
+            _donorDonationIds[donor],
+            0,
+            _donorDonationIds[donor].length
+        );
+    }
+
+    function getDonorDonationsPaginated(address donor, uint256 offset, uint256 limit)
+        external
+        view
+        returns (Donation[] memory list, uint256 total)
+    {
+        return _readDonationsPaginated(_donorDonationIds[donor], offset, limit);
     }
 
     function getCampaignDonors(uint256 campaignId)
@@ -1302,11 +1218,20 @@ contract TrustFund is ReentrancyGuard, Pausable {
         returns (address[] memory donors, uint256[] memory amounts)
     {
         _getCampaignStorage(campaignId);
-        donors = _campaignDonors[campaignId];
-        amounts = new uint256[](donors.length);
-        for (uint256 i = 0; i < donors.length; i++) {
-            amounts[i] = donorContributions[campaignId][donors[i]];
-        }
+        (donors, amounts, ) = _getDonorsPaginated(
+            campaignId,
+            0,
+            _campaignDonors[campaignId].length
+        );
+    }
+
+    function getCampaignDonorsPaginated(uint256 campaignId, uint256 offset, uint256 limit)
+        external
+        view
+        returns (address[] memory donors, uint256[] memory amounts, uint256 total)
+    {
+        _getCampaignStorage(campaignId);
+        return _getDonorsPaginated(campaignId, offset, limit);
     }
 
     function getRefundableAmount(uint256 campaignId, address donor)
@@ -1314,22 +1239,41 @@ contract TrustFund is ReentrancyGuard, Pausable {
         view
         returns (uint256)
     {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
-        CampaignStatus eff = _effectiveStatus(campaignId);
-        bool isCompletedWithSavings = (eff == CampaignStatus.Completed &&
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.CampaignMeta storage meta = _campaignMeta[campaignId];
+        if (meta.dustSwept) return 0;
+
+        TrustFundLib.CampaignStatus eff = _effectiveStatus(campaignId);
+        bool isCompletedWithSavings = (eff == TrustFundLib.CampaignStatus.Completed &&
             campaign.raisedAmount > campaign.disbursedAmount);
         if (
-            eff != CampaignStatus.Cancelled &&
-            eff != CampaignStatus.Failed &&
+            eff != TrustFundLib.CampaignStatus.Cancelled &&
+            eff != TrustFundLib.CampaignStatus.Failed &&
             !isCompletedWithSavings
         ) {
             return 0;
         }
+        uint256 deadline = _refundDeadline(campaignId);
+        if (deadline > 0 && block.timestamp > deadline) return 0;
+
         if (hasClaimedRefund[campaignId][donor]) return 0;
         uint256 contributed = donorContributions[campaignId][donor];
         if (contributed == 0 || campaign.raisedAmount == 0) return 0;
         uint256 refundablePool = campaign.raisedAmount - campaign.disbursedAmount;
         return (refundablePool * contributed) / campaign.raisedAmount;
+    }
+
+    function getMilestoneMaxBudget(uint256 campaignId, uint256 milestoneId)
+        external
+        view
+        returns (uint256)
+    {
+        TrustFundLib.Campaign storage c = _getCampaignStorage(campaignId);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        uint256 availableEscrow = c.raisedAmount > c.disbursedAmount
+            ? c.raisedAmount - c.disbursedAmount
+            : 0;
+        return availableEscrow < m.amount ? availableEscrow : m.amount;
     }
 
     function verifyMilestoneProofHash(
@@ -1338,154 +1282,177 @@ contract TrustFund is ReentrancyGuard, Pausable {
         bytes32 candidateHash,
         bool isDeliveryProof
     ) external view returns (bool) {
-        Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
         bytes32 storedHash = isDeliveryProof ? m.deliveryProofHash : m.requestProofHash;
         return storedHash != bytes32(0) && storedHash == candidateHash;
     }
 
     // =========================================================================
-    // Internal Helpers
+    // Internal Helpers (O(log n) Binary Search & Pagination)
     // =========================================================================
+
+    function _effectiveVoterWeight(
+        uint256 campaignId,
+        TrustFundLib.Milestone storage m,
+        address donor
+    ) internal view returns (uint256 weight) {
+        weight = _getSnapshotContribution(campaignId, donor, m.snapshotDonationId);
+        if (weight == 0) return 0;
+        if (_campaignMeta[campaignId].goalReachedDonorCount >= MIN_DONORS_FOR_CAP) {
+            uint256 maxWeight = (m.snapshotRaised * MAX_VOTER_WEIGHT_BPS) / BPS_DENOMINATOR;
+            if (weight > maxWeight) weight = maxWeight;
+        }
+    }
+
+    function _refundDeadline(uint256 campaignId) internal view returns (uint256) {
+        TrustFundLib.Campaign storage c = _campaigns[campaignId];
+        uint256 openedAt = _campaignMeta[campaignId].refundOpenedAt;
+        if (openedAt > 0) return openedAt + REFUND_WINDOW;
+        if (_effectiveStatus(campaignId) == TrustFundLib.CampaignStatus.Failed) {
+            uint256 lazyOpened = block.timestamp > c.deadline && c.raisedAmount < c.goalAmount
+                ? c.deadline
+                : c.executionDeadline;
+            return lazyOpened + REFUND_WINDOW;
+        }
+        return 0;
+    }
 
     function _getCampaignsPaginated(uint256 offset, uint256 limit)
         internal
         view
-        returns (Campaign[] memory list, uint256 total)
+        returns (TrustFundLib.Campaign[] memory list, uint256 total)
     {
         total = campaignCount;
-        if (offset >= total || limit == 0) return (new Campaign[](0), total);
+        if (offset >= total || limit == 0) return (new TrustFundLib.Campaign[](0), total);
         uint256 end = offset + limit;
         if (end > total) end = total;
-        list = new Campaign[](end - offset);
+        list = new TrustFundLib.Campaign[](end - offset);
         for (uint256 i = 0; i < list.length; i++) {
             uint256 id = offset + i + 1;
-            Campaign memory c = _campaigns[id];
+            TrustFundLib.Campaign memory c = _campaigns[id];
             c.status = _effectiveStatus(id);
             list[i] = c;
         }
     }
 
-    function _readDonations(uint256[] storage ids)
+    function _readDonationsPaginated(uint256[] storage ids, uint256 offset, uint256 limit)
         internal
         view
-        returns (Donation[] memory list)
+        returns (Donation[] memory list, uint256 total)
     {
-        list = new Donation[](ids.length);
-        for (uint256 i = 0; i < ids.length; i++) {
-            list[i] = _donations[ids[i]];
+        total = ids.length;
+        if (offset >= total || limit == 0) return (new Donation[](0), total);
+        uint256 end = offset + limit;
+        if (end > total) end = total;
+        list = new Donation[](end - offset);
+        for (uint256 i = 0; i < list.length; i++) {
+            list[i] = _donations[ids[offset + i]];
         }
     }
 
-    function _computeMilestoneMaxBudget(uint256 campaignId, uint256 milestoneId)
+    function _getDonorsPaginated(uint256 campaignId, uint256 offset, uint256 limit)
         internal
         view
-        returns (uint256)
+        returns (address[] memory donors, uint256[] memory amounts, uint256 total)
     {
-        Campaign storage c = _campaigns[campaignId];
-        Milestone storage m = _milestones[campaignId][milestoneId];
-        uint256 availableEscrow = c.raisedAmount > c.disbursedAmount
-            ? c.raisedAmount - c.disbursedAmount
-            : 0;
-        uint256 remainingPlanned = _remainingPlannedAmount(campaignId);
-        if (availableEscrow > remainingPlanned && remainingPlanned > 0) {
-            if (_isLastUndisbursedMilestone(campaignId, milestoneId)) {
-                return availableEscrow;
-            }
-            return (availableEscrow * m.amount) / remainingPlanned;
+        address[] storage all = _campaignDonors[campaignId];
+        total = all.length;
+        if (offset >= total || limit == 0) {
+            return (new address[](0), new uint256[](0), total);
         }
-        return availableEscrow < m.amount ? availableEscrow : m.amount;
+        uint256 end = offset + limit;
+        if (end > total) end = total;
+        uint256 len = end - offset;
+        donors = new address[](len);
+        amounts = new uint256[](len);
+        for (uint256 i = 0; i < len; i++) {
+            address d = all[offset + i];
+            donors[i] = d;
+            amounts[i] = donorContributions[campaignId][d];
+        }
     }
 
-    function _effectiveStatus(uint256 campaignId) internal view returns (CampaignStatus) {
-        Campaign storage c = _campaigns[campaignId];
-        if (c.status == CampaignStatus.Active) {
+    function _effectiveStatus(uint256 campaignId)
+        internal
+        view
+        returns (TrustFundLib.CampaignStatus)
+    {
+        TrustFundLib.Campaign storage c = _campaigns[campaignId];
+        if (c.status == TrustFundLib.CampaignStatus.Active) {
             if (block.timestamp > c.deadline && c.raisedAmount < c.goalAmount) {
-                return CampaignStatus.Failed;
+                return TrustFundLib.CampaignStatus.Failed;
             }
             if (
                 block.timestamp > c.executionDeadline &&
-                !_allMilestonesDisbursed(campaignId)
+                !_allMilestonesSettledOrInGrace(campaignId)
             ) {
-                return CampaignStatus.Failed;
+                return TrustFundLib.CampaignStatus.Failed;
             }
         }
         return c.status;
     }
 
-    function _handleMilestoneRejection(
-        Campaign storage campaign,
-        Milestone storage milestone
-    ) internal {
-        uint256 rejectedRound = milestone.voteRound;
-        uint256 finalRejectionWeight = milestone.rejectionWeight;
-
-        milestone.approvalWeight = 0;
-        milestone.rejectionWeight = 0;
-        milestone.voteDeadline = 0;
-        milestone.verifierEndorsed = false;
-        milestone.flagged = false;
-        milestone.flagReason = "";
-
-        emit MilestoneRejected(
-            campaign.id,
-            milestone.id,
-            rejectedRound,
-            finalRejectionWeight,
-            block.timestamp
-        );
-
-        if (rejectedRound >= MAX_VOTE_ROUNDS) {
-            milestone.status = MilestoneStatus.Locked;
-            campaign.status = CampaignStatus.Failed;
-            emit CampaignFailed(
-                campaign.id,
-                campaign.raisedAmount,
-                campaign.goalAmount,
-                block.timestamp
-            );
-        } else {
-            milestone.status = MilestoneStatus.Locked;
-            milestone.voteRound = rejectedRound + 1;
-        }
-    }
-
-    function _requireActive(uint256 campaignId) internal view returns (Campaign storage c) {
+    function _requireActive(uint256 campaignId)
+        internal
+        view
+        returns (TrustFundLib.Campaign storage c)
+    {
         c = _getCampaignStorage(campaignId);
-        CampaignStatus eff = _effectiveStatus(campaignId);
-        if (eff != CampaignStatus.Active) {
-            revert InvalidCampaignStatus(eff, CampaignStatus.Active);
+        TrustFundLib.CampaignStatus eff = _effectiveStatus(campaignId);
+        if (eff != TrustFundLib.CampaignStatus.Active) {
+            revert InvalidCampaignStatus(eff, TrustFundLib.CampaignStatus.Active);
         }
     }
 
+    // N9: O(log n) binary search on sorted checkpoint donationId
     function _getSnapshotContribution(
         uint256 campaignId,
         address donor,
         uint256 snapshotDonationId
     ) internal view returns (uint256) {
         ContributionCheckpoint[] storage cps = _donorCheckpoints[campaignId][donor];
-        for (uint256 i = cps.length; i > 0; i--) {
-            if (cps[i - 1].donationId <= snapshotDonationId) {
-                return cps[i - 1].cumulativeAmount;
+        uint256 len = cps.length;
+        if (len == 0 || cps[0].donationId > snapshotDonationId) return 0;
+        uint256 lo = 0;
+        uint256 hi = len;
+        while (lo < hi) {
+            uint256 mid = (lo + hi) >> 1;
+            if (cps[mid].donationId <= snapshotDonationId) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        return 0;
+        return cps[lo - 1].cumulativeAmount;
     }
 
+    // N9: O(log n) binary search on sorted checkpoint timestamp
     function _getContributionAtTimestamp(
         uint256 campaignId,
         address donor,
         uint256 maxTimestamp
     ) internal view returns (uint256) {
         ContributionCheckpoint[] storage cps = _donorCheckpoints[campaignId][donor];
-        for (uint256 i = cps.length; i > 0; i--) {
-            if (cps[i - 1].timestamp <= maxTimestamp) {
-                return cps[i - 1].cumulativeAmount;
+        uint256 len = cps.length;
+        if (len == 0 || cps[0].timestamp > maxTimestamp) return 0;
+        uint256 lo = 0;
+        uint256 hi = len;
+        while (lo < hi) {
+            uint256 mid = (lo + hi) >> 1;
+            if (cps[mid].timestamp <= maxTimestamp) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        return 0;
+        return cps[lo - 1].cumulativeAmount;
     }
 
-    function _getCampaignStorage(uint256 campaignId) internal view returns (Campaign storage) {
+    function _getCampaignStorage(uint256 campaignId)
+        internal
+        view
+        returns (TrustFundLib.Campaign storage)
+    {
         if (campaignId == 0 || campaignId > campaignCount) revert InvalidCampaignId();
         return _campaigns[campaignId];
     }
@@ -1493,55 +1460,42 @@ contract TrustFund is ReentrancyGuard, Pausable {
     function _getMilestoneStorage(uint256 campaignId, uint256 milestoneId)
         internal
         view
-        returns (Milestone storage)
+        returns (TrustFundLib.Milestone storage)
     {
-        Campaign storage campaign = _getCampaignStorage(campaignId);
+        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
         if (milestoneId >= campaign.milestoneCount) revert InvalidMilestoneId();
         return _milestones[campaignId][milestoneId];
     }
 
-    function _hasActiveVotingMilestone(uint256 campaignId) internal view returns (bool) {
-        Campaign storage c = _campaigns[campaignId];
-        for (uint256 i = 0; i < c.milestoneCount; i++) {
-            if (_milestones[campaignId][i].status == MilestoneStatus.Voting) return true;
-        }
-        return false;
-    }
-
     function _allMilestonesDisbursed(uint256 campaignId) internal view returns (bool) {
-        Campaign storage c = _campaigns[campaignId];
+        TrustFundLib.Campaign storage c = _campaigns[campaignId];
         for (uint256 i = 0; i < c.milestoneCount; i++) {
-            MilestoneStatus st = _milestones[campaignId][i].status;
-            if (st != MilestoneStatus.Disbursed && st != MilestoneStatus.Confirmed) {
+            TrustFundLib.MilestoneStatus st = _milestones[campaignId][i].status;
+            if (
+                st != TrustFundLib.MilestoneStatus.Disbursed &&
+                st != TrustFundLib.MilestoneStatus.Confirmed &&
+                st != TrustFundLib.MilestoneStatus.Disputed &&
+                st != TrustFundLib.MilestoneStatus.Unconfirmed
+            ) {
                 return false;
             }
         }
         return true;
     }
 
-    function _isLastUndisbursedMilestone(uint256 campaignId, uint256 milestoneId)
-        internal
-        view
-        returns (bool)
-    {
-        Campaign storage c = _campaigns[campaignId];
+    function _allMilestonesSettledOrInGrace(uint256 campaignId) internal view returns (bool) {
+        TrustFundLib.Campaign storage c = _campaigns[campaignId];
         for (uint256 i = 0; i < c.milestoneCount; i++) {
-            if (i == milestoneId) continue;
-            MilestoneStatus st = _milestones[campaignId][i].status;
-            if (st != MilestoneStatus.Disbursed && st != MilestoneStatus.Confirmed) {
-                return false;
+            TrustFundLib.Milestone storage m = _milestones[campaignId][i];
+            if (m.status == TrustFundLib.MilestoneStatus.Confirmed) continue;
+            if (
+                m.status == TrustFundLib.MilestoneStatus.Disbursed &&
+                block.timestamp <= m.deliveryDeadline + DELIVERY_GRACE_PERIOD
+            ) {
+                continue;
             }
+            return false;
         }
         return true;
-    }
-
-    function _remainingPlannedAmount(uint256 campaignId) internal view returns (uint256 sum) {
-        Campaign storage c = _campaigns[campaignId];
-        for (uint256 i = 0; i < c.milestoneCount; i++) {
-            MilestoneStatus st = _milestones[campaignId][i].status;
-            if (st != MilestoneStatus.Disbursed && st != MilestoneStatus.Confirmed) {
-                sum += _milestones[campaignId][i].amount;
-            }
-        }
     }
 }

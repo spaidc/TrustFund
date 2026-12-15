@@ -26,7 +26,16 @@ export const TrackerPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const initialCampaignParam = searchParams.get("campaign");
 
-  const { readContract, provider, account, chainId, contractAddress, refreshTick } = useWeb3();
+  const {
+    readContract,
+    provider,
+    account,
+    chainId,
+    contractAddress,
+    refreshTick,
+    userProfiles,
+    getDisplayName,
+  } = useWeb3();
 
   const [activeTab, setActiveTab] = useState<TrackerTab>("passports");
   const [campaigns, setCampaigns] = useState<CampaignData[]>([]);
@@ -127,10 +136,11 @@ export const TrackerPage: React.FC = () => {
     return allDonations.filter((d) => {
       const idMatch = String(d.donationId) === q || `#${d.donationId}` === q;
       const addrMatch = d.donor.toLowerCase().includes(q);
+      const nameMatch = (getDisplayName(d.donor) || "").toLowerCase().includes(q);
       const campaignMatch = campaignById[d.campaignId]?.title.toLowerCase().includes(q);
-      return idMatch || addrMatch || Boolean(campaignMatch);
+      return idMatch || addrMatch || nameMatch || Boolean(campaignMatch);
     });
-  }, [allDonations, searchQuery, campaignById]);
+  }, [allDonations, searchQuery, campaignById, getDisplayName]);
 
   return (
     <div className="space-y-6">
@@ -188,7 +198,7 @@ export const TrackerPage: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by Donation ID (e.g., 1), Wallet Address (0x...), or Campaign..."
+                placeholder="Search by Donation ID (e.g., 1), Donor Username, Wallet (0x...), or Campaign..."
                 className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm focus:border-emerald-500 focus:outline-none"
               />
             </div>
@@ -224,6 +234,7 @@ export const TrackerPage: React.FC = () => {
                         `${donation.campaignId}:${donation.donor.toLowerCase()}`
                       ] || false
                     }
+                    donorName={getDisplayName(donation.donor)}
                   />
                 );
               })}
@@ -258,6 +269,7 @@ export const TrackerPage: React.FC = () => {
               contractAddress={contractAddress}
               chainId={chainId}
               highlightDonor={account || undefined}
+              profiles={userProfiles}
             />
           )}
         </div>
@@ -270,6 +282,7 @@ export const TrackerPage: React.FC = () => {
           chainId={chainId}
           contractAddress={contractAddress}
           donations={allDonations}
+          profiles={userProfiles}
           title="Public On-Chain Audit Statement"
         />
       )}

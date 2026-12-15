@@ -1,12 +1,21 @@
+import { Signer } from "ethers";
+
 export interface UploadedProofResult {
   cid: string;
   sha256Hash: string; // 0x-prefixed 32-byte hex string for Solidity bytes32
   mode: "pinata-proxy" | "shared-store" | "local-fallback";
+  storageMode: "pinata-ipfs" | "local-shared-store";
+  uploadedBy?: string;
   fileName: string;
   url: string;
 }
 
 const proofJsonCache = new Map<string, unknown>();
+let activeUploadSigner: Signer | null = null;
+
+export function setProofUploadSigner(signer: Signer | null): void {
+  activeUploadSigner = signer;
+}
 
 /**
  * Computes cryptographic SHA-256 hash of any File or ArrayBuffer using Web Crypto API.
@@ -50,21 +59,50 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+async function buildUploadAuthHeaders(
+  payloadBuffer: ArrayBuffer,
+  signerOverride?: Signer | null
+): Promise<Record<string, string>> {
+  const signer = signerOverride ?? activeUploadSigner;
+  if (!signer) return {};
+  const hash = await computeBufferSha256(payloadBuffer);
+  const ts = Math.floor(Date.now() / 1000);
+  const address = await signer.getAddress();
+  const message = `TrustFund Proof Upload\nHash: ${hash}\nTimestamp: ${ts}`;
+  const signature = await signer.signMessage(message);
+  return {
+    "X-Wallet-Address": address,
+    "X-Wallet-Signature": signature,
+    "X-Upload-Timestamp": String(ts),
+  };
+}
+
 /**
- * Uploads a Structured JSON Proof Bundle to the Shared Proof Server (and server-side Pinata proxy if configured).
+ * Uploads a Schema-Validated, Wallet-Authenticated Structured JSON Proof Bundle.
  */
 export async function uploadStructuredProof(
   fileName: string,
-  jsonPayload: unknown
+  jsonPayload: unknown,
+  signerOverride?: Signer | null
 ): Promise<UploadedProofResult> {
+  const canonicalBytes = new TextEncoder().encode(JSON.stringify(jsonPayload, null, 2));
+  const authHeaders = await buildUploadAuthHeaders(canonicalBytes.buffer, signerOverride);
+
   const res = await fetch("/api/proofs/upload", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({ fileName, json: jsonPayload }),
   });
 
   if (!res.ok) {
-    throw new Error(`Proof server upload failed (${res.status}). Is npm run proofs:server running?`);
+    let errDetail = `Proof server upload failed (${res.status}). Is npm run proofs:server running?`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error) errDetail = errJson.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(errDetail);
   }
 
   const data = await res.json();
@@ -73,21 +111,27 @@ export async function uploadStructuredProof(
     cid: data.cid,
     sha256Hash: data.sha256Hash,
     mode: data.mode,
+    storageMode: data.storageMode || (data.mode === "pinata-proxy" ? "pinata-ipfs" : "local-shared-store"),
+    uploadedBy: data.uploadedBy,
     fileName: data.fileName,
     url: data.url,
   };
 }
 
 /**
- * Uploads a raw binary file (PDF/image/txt) to the Shared Proof Server.
+ * Uploads a raw binary attachment (PDF/image/txt) with EIP-191 wallet authentication.
  */
-export async function uploadProofFile(file: File): Promise<UploadedProofResult> {
+export async function uploadProofFile(
+  file: File,
+  signerOverride?: Signer | null
+): Promise<UploadedProofResult> {
   const buffer = await file.arrayBuffer();
   const base64 = arrayBufferToBase64(buffer);
+  const authHeaders = await buildUploadAuthHeaders(buffer, signerOverride);
 
   const res = await fetch("/api/proofs/upload", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({
       fileName: file.name,
       mimeType: file.type || "application/octet-stream",
@@ -96,7 +140,14 @@ export async function uploadProofFile(file: File): Promise<UploadedProofResult> 
   });
 
   if (!res.ok) {
-    throw new Error(`Proof server upload failed (${res.status}). Is npm run proofs:server running?`);
+    let errDetail = `Proof server upload failed (${res.status}). Is npm run proofs:server running?`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error) errDetail = errJson.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(errDetail);
   }
 
   const data = await res.json();
@@ -104,9 +155,31 @@ export async function uploadProofFile(file: File): Promise<UploadedProofResult> 
     cid: data.cid,
     sha256Hash: data.sha256Hash,
     mode: data.mode,
+    storageMode: data.storageMode || (data.mode === "pinata-proxy" ? "pinata-ipfs" : "local-shared-store"),
+    uploadedBy: data.uploadedBy,
     fileName: data.fileName,
     url: data.url,
   };
+}
+
+/**
+ * Submits a signed EIP-712 meta-transaction to the Paymaster Relayer (0 ETH gas for Beneficiary).
+ */
+export async function relayMetaTx(
+  chainId: number,
+  action: "acceptMilestoneAssignmentBySig" | "confirmReceipt" | "redeemVoucherWithSignature",
+  params: Record<string, unknown>
+): Promise<{ txHash: string; relayedBy: string; action: string }> {
+  const res = await fetch("/api/relay/meta-tx", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chainId, action, params }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `Gasless relay failed (${res.status})`);
+  }
+  return data;
 }
 
 /**
@@ -132,21 +205,32 @@ export async function fetchProofJson<T = Record<string, unknown>>(
 }
 
 /**
- * Fetches exact bytes by CID and computes live SHA-256 digest for 1-click Auto-Verification.
+ * Fetches exact bytes by CID, computes live SHA-256 digest, and reads storage provenance headers.
  */
-export async function fetchAndHashProof(
-  cid: string
-): Promise<{ sha256Hash: string; textPreview?: string; contentType: string }> {
+export async function fetchAndHashProof(cid: string): Promise<{
+  sha256Hash: string;
+  textPreview?: string;
+  contentType: string;
+  storageMode: "pinata-ipfs" | "local-shared-store";
+  uploadedBy?: string;
+}> {
   const res = await fetch(`/api/proofs/${encodeURIComponent(cid)}`);
   if (!res.ok) {
     throw new Error(`Could not retrieve proof (${res.status})`);
   }
   const contentType = res.headers.get("content-type") || "application/octet-stream";
+  const rawMode = res.headers.get("x-proof-storage-mode");
+  const storageMode: "pinata-ipfs" | "local-shared-store" =
+    rawMode === "pinata-ipfs" || cid.startsWith("Qm") || cid.startsWith("bafy")
+      ? "pinata-ipfs"
+      : "local-shared-store";
+  const uploadedBy = res.headers.get("x-proof-uploaded-by") || undefined;
+
   const buffer = await res.arrayBuffer();
   const sha256Hash = await computeBufferSha256(buffer);
   let textPreview: string | undefined;
   if (contentType.includes("json") || contentType.includes("text")) {
     textPreview = new TextDecoder().decode(buffer).slice(0, 4000);
   }
-  return { sha256Hash, textPreview, contentType };
+  return { sha256Hash, textPreview, contentType, storageMode, uploadedBy };
 }

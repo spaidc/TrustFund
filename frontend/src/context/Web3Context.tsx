@@ -7,7 +7,15 @@ import {
   getContractAddress,
   getRegistryAddress,
   getRegistryContract,
+  getTimelockAddress,
+  getTimelockContract,
+  getUsdcAddress,
+  getUsdcContract,
+  getVoucherAddress,
+  getVoucherContract,
 } from "../services/contractService";
+import { setProofUploadSigner } from "../services/ipfsService";
+import { fetchAllUserProfiles, saveUserProfile } from "../services/profileService";
 
 interface EthereumProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -35,11 +43,35 @@ export interface LocalDemoAccount {
 export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
   {
     index: 0,
-    roleLabel: "Admin / Verifier",
+    roleLabel: "Entity Verifier #1 (Beneficiary KYC · Multisig #1)",
     role: "admin",
     shortRole: "Admin",
-    description: "Registry, disputes & campaign approval",
+    description: "Attests Beneficiaries & co-signs Multisig",
     address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  },
+  {
+    index: 9,
+    roleLabel: "Entity Verifier #2 (Vendor KYC · Multisig #2)",
+    role: "admin",
+    shortRole: "Admin",
+    description: "Attests Vendors & co-signs Multisig",
+    address: "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
+  },
+  {
+    index: 10,
+    roleLabel: "Invoice Verifier (Approvals & Disputes · Multisig #3)",
+    role: "admin",
+    shortRole: "Admin",
+    description: "Approves campaigns, endorses invoices & resolves flags",
+    address: "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+  },
+  {
+    index: 11,
+    roleLabel: "Emergency Pauser (PAUSER_ROLE only)",
+    role: "admin",
+    shortRole: "Admin",
+    description: "Emergency pause/unpause only (least privilege)",
+    address: "0x71bE63f3384f5fb98995898A86B02Fb2426c5788",
   },
   {
     index: 1,
@@ -70,7 +102,7 @@ export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
     roleLabel: "Beneficiary 1 (Red Cross)",
     role: "recipient",
     shortRole: "Recipient",
-    description: "Accepts consent & confirms M1 delivery",
+    description: "Accepts consent & signs EIP-712 delivery",
     address: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
   },
   {
@@ -86,8 +118,16 @@ export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
     roleLabel: "Vendor 1 (Relief Logistics)",
     role: "recipient",
     shortRole: "Recipient",
-    description: "Verified supplier receiving M1 payouts",
+    description: "Verified supplier signing M1 invoices",
     address: "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
+  },
+  {
+    index: 7,
+    roleLabel: "Vendor 2 (Highland Builders)",
+    role: "recipient",
+    shortRole: "Recipient",
+    description: "Verified contractor signing M2 invoices",
+    address: "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955",
   },
   {
     index: 8,
@@ -129,16 +169,33 @@ interface Web3ContextValue {
   writeContract: Contract | null;
   readRegistry: Contract | null;
   writeRegistry: Contract | null;
+  readTimelock: Contract | null;
+  writeTimelock: Contract | null;
+  readUsdc: Contract | null;
+  writeUsdc: Contract | null;
+  readVouchers: Contract | null;
+  writeVouchers: Contract | null;
   contractAddress: string | null;
   registryAddress: string | null;
+  timelockAddress: string | null;
+  usdcAddress: string | null;
+  voucherAddress: string | null;
   isConnected: boolean;
   isMetaMaskAvailable: boolean;
   isAdmin: boolean;
   isVerifier: boolean;
+  isEntityVerifier: boolean;
+  isInvoiceVerifier: boolean;
+  isPauser: boolean;
+  isMultisigOwner: boolean;
   isPaused: boolean;
   isConnecting: boolean;
   connectionError: string | null;
   refreshTick: number;
+  userProfiles: Record<string, string>;
+  myUsername: string;
+  getDisplayName: (address?: string | null) => string | null;
+  updateMyUsername: (username: string) => Promise<void>;
   connectWallet: () => Promise<void>;
   selectLocalDemoAccount: (accountIndex: number) => Promise<UserRole>;
   setMetaMaskWorkspaceRole: (role: "donor" | "organizer" | "recipient") => void;
@@ -152,10 +209,14 @@ const DEFAULT_RPC_URL =
 const DEFAULT_CHAIN_ID = Number(import.meta.env.VITE_DEFAULT_CHAIN_ID || 31337);
 const LOCAL_DEMO_STORAGE_KEY = "trustfund_local_demo_idx";
 const MM_ROLE_OVERRIDE_KEY = "trustfund_mm_role_pref";
+const GUEST_MODE_STORAGE_KEY = "trustfund_guest_mode";
 
 const Web3Context = createContext<Web3ContextValue | null>(null);
 
 export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => {
+    return localStorage.getItem(GUEST_MODE_STORAGE_KEY) === "1";
+  });
   const [walletMode, setWalletMode] = useState<WalletMode>(() => {
     const saved = localStorage.getItem(LOCAL_DEMO_STORAGE_KEY);
     return saved !== null ? "local-demo" : "metamask";
@@ -169,6 +230,8 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     return saved === "organizer" || saved === "donor" || saved === "recipient" ? saved : null;
   });
 
+  const [userProfiles, setUserProfiles] = useState<Record<string, string>>({});
+
   const [account, setAccount] = useState<string | null>(null);
   const [balanceEth, setBalanceEth] = useState<string>("0");
   const [chainId, setChainId] = useState<number>(DEFAULT_CHAIN_ID);
@@ -176,6 +239,10 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
   const [signer, setSigner] = useState<Signer | null>(null);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [isVerifier, setIsVerifier] = useState<boolean>(false);
+  const [isEntityVerifier, setIsEntityVerifier] = useState<boolean>(false);
+  const [isInvoiceVerifier, setIsInvoiceVerifier] = useState<boolean>(false);
+  const [isPauser, setIsPauser] = useState<boolean>(false);
+  const [isMultisigOwner, setIsMultisigOwner] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [detectedOnChainRole, setDetectedOnChainRole] = useState<UserRole>("guest");
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
@@ -200,9 +267,14 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const contract = getTrustFundContract(activeChainId, activeProvider);
         const registry = getRegistryContract(activeChainId, activeProvider);
+        const timelock = getTimelockContract(activeChainId, activeProvider);
         if (!contract || !registry) {
           setIsAdmin(false);
           setIsVerifier(false);
+          setIsEntityVerifier(false);
+          setIsInvoiceVerifier(false);
+          setIsPauser(false);
+          setIsMultisigOwner(false);
           setIsPaused(false);
           setDetectedOnChainRole(userAddress ? "donor" : "guest");
           return;
@@ -214,19 +286,32 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!userAddress) {
           setIsAdmin(false);
           setIsVerifier(false);
+          setIsEntityVerifier(false);
+          setIsInvoiceVerifier(false);
+          setIsPauser(false);
+          setIsMultisigOwner(false);
           setDetectedOnChainRole("guest");
           return;
         }
 
-        const [hasAdmin, hasVerifier, entity] = await Promise.all([
-          registry.isAdmin(userAddress),
-          registry.isVerifier(userAddress),
-          registry.getEntity(userAddress),
-        ]);
+        const [hasAdmin, hasEntityVer, hasInvoiceVer, hasPauser, entity, multisigOwner] =
+          await Promise.all([
+            registry.isAdmin(userAddress),
+            registry.isEntityVerifier(userAddress).catch(() => false),
+            registry.isInvoiceVerifier(userAddress).catch(() => false),
+            registry.isPauser(userAddress).catch(() => false),
+            registry.getEntity(userAddress),
+            timelock ? timelock.isOwner(userAddress).catch(() => false) : Promise.resolve(false),
+          ]);
+        const anyVerifier = Boolean(hasEntityVer) || Boolean(hasInvoiceVer);
         setIsAdmin(Boolean(hasAdmin));
-        setIsVerifier(Boolean(hasVerifier));
+        setIsEntityVerifier(Boolean(hasEntityVer));
+        setIsInvoiceVerifier(Boolean(hasInvoiceVer));
+        setIsPauser(Boolean(hasPauser));
+        setIsMultisigOwner(Boolean(multisigOwner));
+        setIsVerifier(anyVerifier);
 
-        if (hasAdmin || hasVerifier) {
+        if (hasAdmin || anyVerifier || hasPauser || multisigOwner) {
           setDetectedOnChainRole("admin");
           return;
         }
@@ -267,6 +352,34 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const initializeProvider = useCallback(async () => {
+    // Explicit Guest / Logged-Out Mode: NEVER auto-reconnect MetaMask!
+    if (isGuestMode || localStorage.getItem(GUEST_MODE_STORAGE_KEY) === "1") {
+      if (window.ethereum) {
+        try {
+          const readOnlyBrowserProvider = new BrowserProvider(window.ethereum);
+          const network = await readOnlyBrowserProvider.getNetwork();
+          const detectedChainId = Number(network.chainId);
+          if (getContractAddress(detectedChainId)) {
+            setChainId(detectedChainId);
+            setProvider(readOnlyBrowserProvider);
+            setAccount(null);
+            setSigner(null);
+            await syncAccountMetadata(readOnlyBrowserProvider, detectedChainId, null);
+            return;
+          }
+        } catch {
+          // fallback to local RPC
+        }
+      }
+      const fallbackProvider = new JsonRpcProvider(DEFAULT_RPC_URL);
+      setProvider(fallbackProvider);
+      setChainId(DEFAULT_CHAIN_ID);
+      setAccount(null);
+      setSigner(null);
+      await syncAccountMetadata(fallbackProvider, DEFAULT_CHAIN_ID, null);
+      return;
+    }
+
     if (walletMode === "local-demo" && demoIndex !== null) {
       try {
         const rpcProvider = new JsonRpcProvider(DEFAULT_RPC_URL);
@@ -318,11 +431,25 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     setAccount(null);
     setSigner(null);
     await syncAccountMetadata(fallbackProvider, DEFAULT_CHAIN_ID, null);
-  }, [walletMode, demoIndex, syncAccountMetadata]);
+  }, [isGuestMode, walletMode, demoIndex, syncAccountMetadata]);
+
+  useEffect(() => {
+    setProofUploadSigner(signer);
+  }, [signer]);
 
   useEffect(() => {
     initializeProvider();
   }, [initializeProvider, refreshTick]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAllUserProfiles().then((map) => {
+      if (active) setUserProfiles(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshTick]);
 
   useEffect(() => {
     if (!window.ethereum || walletMode !== "metamask") return;
@@ -354,7 +481,9 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setIsConnecting(true);
     try {
+      localStorage.removeItem(GUEST_MODE_STORAGE_KEY);
       localStorage.removeItem(LOCAL_DEMO_STORAGE_KEY);
+      setIsGuestMode(false);
       setDemoIndex(null);
       setWalletMode("metamask");
       await window.ethereum.request({ method: "eth_requestAccounts" });
@@ -369,8 +498,10 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
   const selectLocalDemoAccount = useCallback(
     async (accountIndex: number): Promise<UserRole> => {
       setConnectionError(null);
+      localStorage.removeItem(GUEST_MODE_STORAGE_KEY);
       localStorage.setItem(LOCAL_DEMO_STORAGE_KEY, String(accountIndex));
       localStorage.removeItem(MM_ROLE_OVERRIDE_KEY);
+      setIsGuestMode(false);
       setMmRolePref(null);
       setDemoIndex(accountIndex);
       setWalletMode("local-demo");
@@ -389,16 +520,46 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const disconnectWallet = useCallback(() => {
+    localStorage.setItem(GUEST_MODE_STORAGE_KEY, "1");
     localStorage.removeItem(LOCAL_DEMO_STORAGE_KEY);
     localStorage.removeItem(MM_ROLE_OVERRIDE_KEY);
+    setIsGuestMode(true);
     setDemoIndex(null);
     setMmRolePref(null);
     setWalletMode("metamask");
     setAccount(null);
     setSigner(null);
+    setIsAdmin(false);
+    setIsVerifier(false);
+    setIsEntityVerifier(false);
+    setIsInvoiceVerifier(false);
+    setIsPauser(false);
+    setIsMultisigOwner(false);
     setDetectedOnChainRole("guest");
     triggerRefresh();
   }, [triggerRefresh]);
+
+  const getDisplayName = useCallback(
+    (addr?: string | null): string | null => {
+      if (!addr) return null;
+      return userProfiles[addr.toLowerCase()] || null;
+    },
+    [userProfiles]
+  );
+
+  const myUsername = useMemo(() => {
+    if (!account) return "";
+    return userProfiles[account.toLowerCase()] || "";
+  }, [account, userProfiles]);
+
+  const updateMyUsername = useCallback(
+    async (username: string) => {
+      if (!signer) throw new Error("Connect a wallet first to set your display name.");
+      const updated = await saveUserProfile(signer, username);
+      setUserProfiles(updated);
+    },
+    [signer]
+  );
 
   const switchNetwork = useCallback(
     async (targetChainId: number) => {
@@ -453,6 +614,9 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const contractAddress = useMemo(() => getContractAddress(chainId), [chainId]);
   const registryAddress = useMemo(() => getRegistryAddress(chainId), [chainId]);
+  const timelockAddress = useMemo(() => getTimelockAddress(chainId), [chainId]);
+  const usdcAddress = useMemo(() => getUsdcAddress(chainId), [chainId]);
+  const voucherAddress = useMemo(() => getVoucherAddress(chainId), [chainId]);
 
   const readContract = useMemo(
     () => (provider ? getTrustFundContract(chainId, provider) : null),
@@ -470,6 +634,30 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     () => (signer ? getRegistryContract(chainId, signer) : null),
     [chainId, signer]
   );
+  const readTimelock = useMemo(
+    () => (provider ? getTimelockContract(chainId, provider) : null),
+    [chainId, provider]
+  );
+  const writeTimelock = useMemo(
+    () => (signer ? getTimelockContract(chainId, signer) : null),
+    [chainId, signer]
+  );
+  const readUsdc = useMemo(
+    () => (provider ? getUsdcContract(chainId, provider) : null),
+    [chainId, provider]
+  );
+  const writeUsdc = useMemo(
+    () => (signer ? getUsdcContract(chainId, signer) : null),
+    [chainId, signer]
+  );
+  const readVouchers = useMemo(
+    () => (provider ? getVoucherContract(chainId, provider) : null),
+    [chainId, provider]
+  );
+  const writeVouchers = useMemo(
+    () => (signer ? getVoucherContract(chainId, signer) : null),
+    [chainId, signer]
+  );
 
   const value: Web3ContextValue = {
     account,
@@ -484,16 +672,33 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     writeContract,
     readRegistry,
     writeRegistry,
+    readTimelock,
+    writeTimelock,
+    readUsdc,
+    writeUsdc,
+    readVouchers,
+    writeVouchers,
     contractAddress,
     registryAddress,
+    timelockAddress,
+    usdcAddress,
+    voucherAddress,
     isConnected: Boolean(account),
     isMetaMaskAvailable,
     isAdmin,
     isVerifier,
+    isEntityVerifier,
+    isInvoiceVerifier,
+    isPauser,
+    isMultisigOwner,
     isPaused,
     isConnecting,
     connectionError,
     refreshTick,
+    userProfiles,
+    myUsername,
+    getDisplayName,
+    updateMyUsername,
     connectWallet,
     selectLocalDemoAccount,
     setMetaMaskWorkspaceRole,

@@ -1,10 +1,14 @@
 {
   "31337": {
-    "address": "0x0E801D84Fa97b50751Dbf25036d067dCf18858bF",
-    "registryAddress": "0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf",
+    "address": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+    "registryAddress": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "libraryAddress": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "timelockAddress": "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
+    "usdcAddress": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+    "voucherAddress": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
     "networkName": "localhost",
-    "deployedAt": "2026-12-14T15:53:44.872Z",
-    "deployTxHash": "0xc7ead950bb1eac394f06841bd2a2ed1d238c63999374765f1711b04356d58210",
-    "deployBlock": 105
+    "deployedAt": "2026-12-15T06:16:30.624Z",
+    "deployTxHash": "0x64a92cf85754d5fb2e03458935c9f61057c1ee609de9ccae04214da97fd419a9",
+    "deployBlock": 3
   }
 }

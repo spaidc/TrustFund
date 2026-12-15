@@ -213,6 +213,7 @@ export const ExplorePage: React.FC = () => {
                     disbursedAmount={c.disbursedAmount}
                     refundedAmount={c.refundedAmount}
                     milestones={msList}
+                    token={c.token}
                     compact
                   />
 

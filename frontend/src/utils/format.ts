@@ -5,6 +5,33 @@ export function shortAddress(address?: string, chars = 4): string {
   return `${address.slice(0, chars + 2)}...${address.slice(-chars)}`;
 }
 
+export function isTokenCampaign(token?: string): boolean {
+  return Boolean(token && token !== ethers.ZeroAddress);
+}
+
+export function getAssetSymbol(token?: string): string {
+  return isTokenCampaign(token) ? "USDC" : "ETH";
+}
+
+export function getAssetDecimals(token?: string): number {
+  return isTokenCampaign(token) ? 6 : 18;
+}
+
+export function formatAsset(amount: bigint, token?: string, decimals?: number): string {
+  const dec = getAssetDecimals(token);
+  const num = Number(ethers.formatUnits(amount, dec));
+  if (num === 0) return "0";
+  const shownDecimals = decimals ?? (isTokenCampaign(token) ? 2 : 4);
+  if (num < Math.pow(10, -shownDecimals)) return `< ${Math.pow(10, -shownDecimals)}`;
+  return Number(num.toFixed(shownDecimals)).toLocaleString("en-US", {
+    maximumFractionDigits: shownDecimals,
+  });
+}
+
+export function parseAssetAmount(valueStr: string, token?: string): bigint {
+  return ethers.parseUnits(valueStr, getAssetDecimals(token));
+}
+
 export function formatEth(wei: bigint, decimals = 4): string {
   const num = Number(ethers.formatEther(wei));
   if (num === 0) return "0";

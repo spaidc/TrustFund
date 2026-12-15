@@ -18,7 +18,8 @@ import {
   fetchAllCampaigns,
   fetchAllEntities,
   fetchAllMilestonesByCampaign,
-  fetchVerifiers,
+  fetchSeparatedRoles,
+  fetchTimelockState,
 } from "../services/contractService";
 import { uploadStructuredProof } from "../services/ipfsService";
 import {
@@ -30,12 +31,21 @@ import {
   DueDiligenceProof,
   ENTITY_TYPE_LABELS,
   EntityType,
+  GovernanceProposalData,
   MilestoneData,
   MilestoneStatus,
   RegisteredEntityData,
   getCampaignStatusLabel,
 } from "../types/charity";
-import { formatEth, parseContractError, shortAddress } from "../utils/format";
+import {
+  formatAsset,
+  formatDateTime,
+  formatEth,
+  getAssetSymbol,
+  isTokenCampaign,
+  parseContractError,
+  shortAddress,
+} from "../utils/format";
 import { FundLifecycleDonut } from "../components/CampaignCharts";
 import { ProposalAndScreeningDrawer } from "../components/StructuredProofViewer";
 
@@ -43,12 +53,20 @@ type AdminTab = "campaigns" | "disputes" | "registry" | "verifiers";
 
 export const AdminPanelPage: React.FC = () => {
   const {
+    account,
     readContract,
     writeContract,
     readRegistry,
     writeRegistry,
+    readTimelock,
+    writeTimelock,
+    registryAddress,
+    timelockAddress,
     isAdmin,
-    isVerifier,
+    isEntityVerifier,
+    isInvoiceVerifier,
+    isPauser,
+    isMultisigOwner,
     isPaused,
     refreshTick,
     triggerRefresh,
@@ -58,7 +76,17 @@ export const AdminPanelPage: React.FC = () => {
   const [campaigns, setCampaigns] = useState<CampaignData[]>([]);
   const [milestonesMap, setMilestonesMap] = useState<Record<number, MilestoneData[]>>({});
   const [entities, setEntities] = useState<RegisteredEntityData[]>([]);
-  const [verifiers, setVerifiers] = useState<string[]>([]);
+  const [entityVerifiers, setEntityVerifiers] = useState<string[]>([]);
+  const [invoiceVerifiers, setInvoiceVerifiers] = useState<string[]>([]);
+  const [pausers, setPausers] = useState<string[]>([]);
+  const [forfeitedBonds, setForfeitedBonds] = useState<bigint>(0n);
+  const [timelockInfo, setTimelockInfo] = useState<{
+    owners: string[];
+    threshold: number;
+    minDelay: number;
+    proposals: GovernanceProposalData[];
+  } | null>(null);
+  const [confirmedByMe, setConfirmedByMe] = useState<Record<number, boolean>>({});
 
   const [cancelReasons, setCancelReasons] = useState<Record<number, string>>({});
   const [ddNotes, setDdNotes] = useState<Record<number, string>>({});
@@ -72,8 +100,9 @@ export const AdminPanelPage: React.FC = () => {
   const [newRecType, setNewRecType] = useState<EntityType>(EntityType.Vendor);
   const [newRecLegalRef, setNewRecLegalRef] = useState("");
 
-  // Add verifier form
-  const [newVerifierAddr, setNewVerifierAddr] = useState("");
+  // Governance role proposal form
+  const [newRoleAddr, setNewRoleAddr] = useState("");
+  const [newRoleKind, setNewRoleKind] = useState<"entity" | "invoice" | "pauser">("entity");
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(
@@ -85,17 +114,33 @@ export const AdminPanelPage: React.FC = () => {
     const load = async () => {
       if (!readContract || !readRegistry) return;
       try {
-        const [list, entityList, verifierList] = await Promise.all([
+        const [list, entityList, roles, forfeited, tlState] = await Promise.all([
           fetchAllCampaigns(readContract),
           fetchAllEntities(readRegistry),
-          fetchVerifiers(readRegistry),
+          fetchSeparatedRoles(readRegistry),
+          readContract.forfeitedFlagBonds().catch(() => 0n),
+          readTimelock ? fetchTimelockState(readTimelock).catch(() => null) : Promise.resolve(null),
         ]);
         const msMap = await fetchAllMilestonesByCampaign(readContract, list);
+        const confMap: Record<number, boolean> = {};
+        if (tlState && readTimelock && account) {
+          const checks = await Promise.all(
+            tlState.proposals.map((p) => readTimelock.hasConfirmed(p.id, account).catch(() => false))
+          );
+          tlState.proposals.forEach((p, idx) => {
+            confMap[p.id] = Boolean(checks[idx]);
+          });
+        }
         if (!active) return;
         setCampaigns(list);
         setMilestonesMap(msMap);
         setEntities(entityList);
-        setVerifiers(verifierList);
+        setEntityVerifiers(roles.entityVerifiers);
+        setInvoiceVerifiers(roles.invoiceVerifiers);
+        setPausers(roles.pausers);
+        setForfeitedBonds(BigInt(forfeited));
+        setTimelockInfo(tlState);
+        setConfirmedByMe(confMap);
       } catch (err) {
         console.error(err);
       }
@@ -104,7 +149,7 @@ export const AdminPanelPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [readContract, readRegistry, refreshTick]);
+  }, [readContract, readRegistry, readTimelock, account, refreshTick]);
 
   const exec = async (label: string, fn: () => Promise<{ wait: () => Promise<unknown> }>) => {
     setBusy(true);
@@ -198,8 +243,17 @@ export const AdminPanelPage: React.FC = () => {
     let totalDisbursed = 0n;
     let totalRefunded = 0n;
     let totalConfirmed = 0n;
+    let usdcRaised = 0n;
+    let usdcDisbursed = 0n;
+    let usdcRefunded = 0n;
 
     for (const c of campaigns) {
+      if (isTokenCampaign(c.token)) {
+        usdcRaised += c.raisedAmount;
+        usdcDisbursed += c.disbursedAmount;
+        usdcRefunded += c.refundedAmount;
+        continue;
+      }
       totalRaised += c.raisedAmount;
       totalDisbursed += c.disbursedAmount;
       totalRefunded += c.refundedAmount;
@@ -216,9 +270,25 @@ export const AdminPanelPage: React.FC = () => {
       totalRaised > totalDisbursed + totalRefunded
         ? totalRaised - totalDisbursed - totalRefunded
         : 0n;
+    const usdcEscrow =
+      usdcRaised > usdcDisbursed + usdcRefunded
+        ? usdcRaised - usdcDisbursed - usdcRefunded
+        : 0n;
 
-    return { totalRaised, totalDisbursed, totalRefunded, totalConfirmed, disbursedPending, totalEscrow };
+    return {
+      totalRaised,
+      totalDisbursed,
+      totalRefunded,
+      totalConfirmed,
+      disbursedPending,
+      totalEscrow,
+      usdcRaised,
+      usdcDisbursed,
+      usdcEscrow,
+    };
   }, [campaigns, milestonesMap]);
+
+  const fmtUsdc = (v: bigint) => formatAsset(v, "0x0000000000000000000000000000000000000001");
 
   const pendingCampaigns = campaigns.filter((c) => c.status === CampaignStatus.Pending);
   const activeCampaigns = campaigns.filter((c) => c.status === CampaignStatus.Active);
@@ -256,7 +326,7 @@ export const AdminPanelPage: React.FC = () => {
           </p>
         </div>
 
-        {isAdmin && writeContract && (
+        {isPauser && writeContract && (
           <button
             disabled={busy}
             onClick={() =>
@@ -270,22 +340,46 @@ export const AdminPanelPage: React.FC = () => {
           >
             {isPaused ? (
               <>
-                <PlayCircle className="h-4 w-4" /> Resume Protocol
+                <PlayCircle className="h-4 w-4" /> Resume Protocol (PAUSER)
               </>
             ) : (
               <>
-                <PauseCircle className="h-4 w-4" /> Emergency Pause
+                <PauseCircle className="h-4 w-4" /> Emergency Pause (PAUSER)
               </>
             )}
           </button>
         )}
       </div>
 
-      {!isVerifier && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-          Switch to the <strong>Admin / Verifier</strong> account using the top-right menu to perform governance actions.
-        </div>
-      )}
+      {/* Active Role Separation Banner */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+        <span className="font-semibold text-slate-600">Your Active Governance Roles:</span>
+        {isEntityVerifier && (
+          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
+            Entity Verifier (KYC)
+          </span>
+        )}
+        {isInvoiceVerifier && (
+          <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 font-bold text-indigo-800">
+            Invoice Verifier (Approvals &amp; Disputes)
+          </span>
+        )}
+        {isPauser && (
+          <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-bold text-rose-800">
+            Emergency Pauser
+          </span>
+        )}
+        {isMultisigOwner && (
+          <span className="rounded-full bg-purple-100 px-2.5 py-0.5 font-bold text-purple-800">
+            Multisig+Timelock Signer
+          </span>
+        )}
+        {!isEntityVerifier && !isInvoiceVerifier && !isPauser && !isMultisigOwner && !isAdmin && (
+          <span className="text-amber-800 font-medium">
+            Read-only viewer — switch to Entity Verifier (#0/#9), Invoice Verifier (#10), or Pauser (#11) in the top-right menu.
+          </span>
+        )}
+      </div>
 
       {notice && (
         <div
@@ -308,6 +402,11 @@ export const AdminPanelPage: React.FC = () => {
               {formatEth(platformMetrics.totalRaised)}{" "}
               <span className="text-sm font-medium text-slate-400">ETH</span>
             </div>
+            {platformMetrics.usdcRaised > 0n && (
+              <div className="mt-0.5 text-xs font-bold text-sky-700">
+                + {fmtUsdc(platformMetrics.usdcRaised)} USDC
+              </div>
+            )}
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
             <span className="text-xs font-medium text-slate-500">Paid to Vendors</span>
@@ -315,6 +414,11 @@ export const AdminPanelPage: React.FC = () => {
               {formatEth(platformMetrics.totalDisbursed)}{" "}
               <span className="text-sm font-medium text-emerald-400">ETH</span>
             </div>
+            {platformMetrics.usdcDisbursed > 0n && (
+              <div className="mt-0.5 text-xs font-bold text-emerald-700">
+                + {fmtUsdc(platformMetrics.usdcDisbursed)} USDC
+              </div>
+            )}
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
             <span className="text-xs font-medium text-slate-500">Locked in Escrow</span>
@@ -322,6 +426,11 @@ export const AdminPanelPage: React.FC = () => {
               {formatEth(platformMetrics.totalEscrow)}{" "}
               <span className="text-sm font-medium text-amber-400">ETH</span>
             </div>
+            {platformMetrics.usdcEscrow > 0n && (
+              <div className="mt-0.5 text-xs font-bold text-amber-700">
+                + {fmtUsdc(platformMetrics.usdcEscrow)} USDC
+              </div>
+            )}
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
             <span className="text-xs font-medium text-slate-500">Open Alerts / Apps</span>
@@ -351,7 +460,10 @@ export const AdminPanelPage: React.FC = () => {
             id: "registry" as AdminTab,
             label: `Registry & Apps (${pendingApplications.length} new)`,
           },
-          { id: "verifiers" as AdminTab, label: `Verifiers (${verifiers.length})` },
+          {
+            id: "verifiers" as AdminTab,
+            label: `Roles & Multisig (${entityVerifiers.length + invoiceVerifiers.length + pausers.length})`,
+          },
         ].map((t) => (
           <button
             key={t.id}
@@ -402,7 +514,7 @@ export const AdminPanelPage: React.FC = () => {
                       </div>
                       <div className="text-right">
                         <div className="text-lg font-bold text-slate-900">
-                          {formatEth(c.goalAmount)} ETH
+                          {formatAsset(c.goalAmount, c.token)} {getAssetSymbol(c.token)}
                         </div>
                         <div className="text-xs text-slate-500">{c.milestoneCount} milestone(s)</div>
                       </div>
@@ -424,7 +536,7 @@ export const AdminPanelPage: React.FC = () => {
                             <strong>
                               M{m.id + 1}: {m.title}
                             </strong>{" "}
-                            ({formatEth(m.amount)} ETH) &mdash; Vendor:{" "}
+                            ({formatAsset(m.amount, c.token)} {getAssetSymbol(c.token)}) &mdash; Vendor:{" "}
                             <span className="font-medium">{m.vendorName}</span> &rarr; Beneficiary:{" "}
                             <span className="font-medium">{m.beneficiaryName}</span>
                           </div>
@@ -443,7 +555,7 @@ export const AdminPanelPage: React.FC = () => {
                       ))}
                     </div>
 
-                    {isVerifier && writeContract && (
+                    {isInvoiceVerifier && writeContract && (
                       <div className="space-y-2.5 pt-3 border-t border-slate-100">
                         {!allConsented && (
                           <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -522,11 +634,11 @@ export const AdminPanelPage: React.FC = () => {
                       </Link>
                     </div>
                     <div className="text-xs text-slate-600">
-                      Raised: <strong>{formatEth(c.raisedAmount)}</strong> /{" "}
-                      {formatEth(c.goalAmount)} ETH
+                      Raised: <strong>{formatAsset(c.raisedAmount, c.token)}</strong> /{" "}
+                      {formatAsset(c.goalAmount, c.token)} {getAssetSymbol(c.token)}
                     </div>
                   </div>
-                  {isVerifier && writeContract && (
+                  {isInvoiceVerifier && writeContract && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                       <input
                         type="text"
@@ -599,7 +711,7 @@ export const AdminPanelPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {kind === "flag" && isVerifier && writeContract && (
+                  {kind === "flag" && isInvoiceVerifier && writeContract && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                       <input
                         type="text"
@@ -675,7 +787,7 @@ export const AdminPanelPage: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  {isVerifier && writeRegistry && (
+                  {isEntityVerifier && writeRegistry && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-indigo-100">
                       <button
                         disabled={busy}
@@ -721,7 +833,7 @@ export const AdminPanelPage: React.FC = () => {
             </section>
           )}
 
-          {isVerifier && writeRegistry && (
+          {isEntityVerifier && writeRegistry && (
             <form
               onSubmit={handleRegisterEntity}
               className="rounded-2xl border border-slate-200/80 bg-white p-5 space-y-4"
@@ -752,9 +864,8 @@ export const AdminPanelPage: React.FC = () => {
                   onChange={(e) => setNewRecType(Number(e.target.value) as EntityType)}
                   className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
                 >
-                  <option value={EntityType.Vendor}>Vendor (Supplier)</option>
-                  <option value={EntityType.Beneficiary}>Beneficiary (Receiver)</option>
-                  <option value={EntityType.Both}>Both</option>
+                  <option value={EntityType.Vendor}>Vendor (Supplier — Receives Payouts)</option>
+                  <option value={EntityType.Beneficiary}>Beneficiary (Receiver — Confirms Delivery)</option>
                 </select>
                 <select
                   value={newRecCategory}
@@ -812,10 +923,19 @@ export const AdminPanelPage: React.FC = () => {
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
                       {rec.category} &bull; <span className="font-mono">{rec.wallet}</span>
+                      {rec.verifiedBy && rec.verifiedBy !== ethers.ZeroAddress && (
+                        <>
+                          {" "}
+                          &bull; Attested by{" "}
+                          <span className="font-mono text-slate-700">
+                            {shortAddress(rec.verifiedBy, 4)}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
-                  {isVerifier && writeRegistry && rec.active && (
+                  {isEntityVerifier && writeRegistry && rec.active && (
                     <button
                       disabled={busy}
                       onClick={() =>
@@ -834,66 +954,230 @@ export const AdminPanelPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: Verifier Management */}
+      {/* TAB 4: Separated Roles & Multisig + Timelock Governance */}
       {tab === "verifiers" && (
-        <div className="space-y-4">
-          {isAdmin && writeRegistry && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!ethers.isAddress(newVerifierAddr.trim())) {
-                  setNotice({ type: "error", text: "Invalid Ethereum address." });
-                  return;
-                }
-                exec("Add Verifier", () => writeRegistry.addVerifier(newVerifierAddr.trim())).then(
-                  () => setNewVerifierAddr("")
-                );
-              }}
-              className="rounded-2xl border border-slate-200/80 bg-white p-5 flex flex-wrap gap-3 items-center"
-            >
-              <input
-                type="text"
-                required
-                placeholder="New Verifier Wallet Address (0x...)"
-                value={newVerifierAddr}
-                onChange={(e) => setNewVerifierAddr(e.target.value)}
-                className="flex-1 min-w-[240px] rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-              >
-                Add Verifier
-              </button>
-            </form>
-          )}
-
-          <div className="space-y-2.5">
-            {verifiers.map((v) => (
+        <div className="space-y-6">
+          {/* Separated Least-Privilege Role Roster */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              {
+                title: "Entity Verifiers (KYC)",
+                subtitle: "Onboard & revoke Vendors / Beneficiaries",
+                list: entityVerifiers,
+                badge: "bg-emerald-100 text-emerald-800",
+                removeFn: "removeEntityVerifier",
+              },
+              {
+                title: "Invoice Verifiers",
+                subtitle: "Approve campaigns, endorse invoices & resolve flags",
+                list: invoiceVerifiers,
+                badge: "bg-indigo-100 text-indigo-800",
+                removeFn: "removeInvoiceVerifier",
+              },
+              {
+                title: "Emergency Pausers",
+                subtitle: "Pause / unpause TrustFund only",
+                list: pausers,
+                badge: "bg-rose-100 text-rose-800",
+                removeFn: "removePauser",
+              },
+            ].map((group) => (
               <div
-                key={v}
-                className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 flex items-center justify-between gap-2"
+                key={group.title}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3"
               >
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-purple-600" />
-                  <span className="font-mono text-xs font-semibold text-slate-800">{v}</span>
+                <div>
+                  <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${group.badge}`}>
+                    {group.title} ({group.list.length})
+                  </span>
+                  <p className="text-[11px] text-slate-500 mt-1">{group.subtitle}</p>
                 </div>
-                {isAdmin && writeRegistry && verifiers.length > 1 && (
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      exec(`Remove Verifier ${shortAddress(v)}`, () =>
-                        writeRegistry.removeVerifier(v)
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                  >
-                    <Trash2 className="h-3 w-3" /> Remove
-                  </button>
-                )}
+                <div className="space-y-2">
+                  {group.list.map((v) => (
+                    <div
+                      key={v}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2"
+                    >
+                      <span className="font-mono text-[11px] font-semibold text-slate-800">
+                        {shortAddress(v, 6)}
+                      </span>
+                      {isAdmin && writeRegistry && group.list.length > 1 && (
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            exec(`Remove ${shortAddress(v)}`, () => writeRegistry[group.removeFn](v))
+                          }
+                          className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             ))}
+          </div>
+
+          {/* Governance Multisig + Timelock Panel */}
+          <div className="rounded-2xl border border-purple-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Admin Governance: Multisig + Timelock Controller
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  DEFAULT_ADMIN_ROLE is controlled by{" "}
+                  <span className="font-mono font-semibold text-purple-800">
+                    {timelockAddress ? shortAddress(timelockAddress, 6) : "Not deployed"}
+                  </span>
+                  {timelockInfo && (
+                    <>
+                      {" "}
+                      &bull; <strong>{timelockInfo.threshold}-of-{timelockInfo.owners.length}</strong>{" "}
+                      signers &bull; <strong>{timelockInfo.minDelay}s</strong> timelock delay
+                    </>
+                  )}
+                </p>
+              </div>
+              <div className="rounded-xl bg-purple-50 border border-purple-200 px-3 py-1.5 text-xs">
+                Forfeited Spam Bonds:{" "}
+                <strong className="text-purple-900">{formatEth(forfeitedBonds)} ETH</strong>
+              </div>
+            </div>
+
+            {isMultisigOwner && writeTimelock && readRegistry && registryAddress && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!ethers.isAddress(newRoleAddr.trim())) {
+                    setNotice({ type: "error", text: "Invalid Ethereum address." });
+                    return;
+                  }
+                  const fnName =
+                    newRoleKind === "entity"
+                      ? "addEntityVerifier"
+                      : newRoleKind === "invoice"
+                      ? "addInvoiceVerifier"
+                      : "addPauser";
+                  const calldata = readRegistry.interface.encodeFunctionData(fnName, [
+                    newRoleAddr.trim(),
+                  ]);
+                  exec("Propose Governance Role Change", () =>
+                    writeTimelock.proposeTransaction(
+                      registryAddress,
+                      0,
+                      calldata,
+                      `${fnName}(${shortAddress(newRoleAddr.trim(), 5)})`
+                    )
+                  ).then(() => setNewRoleAddr(""));
+                }}
+                className="flex flex-wrap gap-2.5 items-center rounded-xl bg-slate-50 border border-slate-200 p-3"
+              >
+                <select
+                  value={newRoleKind}
+                  onChange={(e) =>
+                    setNewRoleKind(e.target.value as "entity" | "invoice" | "pauser")
+                  }
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
+                >
+                  <option value="entity">Add Entity Verifier</option>
+                  <option value="invoice">Add Invoice Verifier</option>
+                  <option value="pauser">Add Emergency Pauser</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  placeholder="Target Wallet Address (0x...)"
+                  value={newRoleAddr}
+                  onChange={(e) => setNewRoleAddr(e.target.value)}
+                  className="flex-1 min-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-lg bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-700 disabled:opacity-50 cursor-pointer"
+                >
+                  Propose via Multisig
+                </button>
+              </form>
+            )}
+
+            {timelockInfo && timelockInfo.proposals.length > 0 ? (
+              <div className="space-y-2.5">
+                {timelockInfo.proposals.map((p) => {
+                  const ready =
+                    !p.executed &&
+                    !p.cancelled &&
+                    p.confirmations >= timelockInfo.threshold &&
+                    p.eta > 0 &&
+                    nowSec >= p.eta;
+                  return (
+                    <div
+                      key={p.id}
+                      className="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">
+                          Proposal #{p.id}: {p.description}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Confirmations: <strong>{p.confirmations}/{timelockInfo.threshold}</strong>
+                          {p.eta > 0 && <> &bull; ETA: {formatDateTime(p.eta)}</>}
+                          {" "}&bull; Status:{" "}
+                          <strong>
+                            {p.executed
+                              ? "Executed"
+                              : p.cancelled
+                              ? "Cancelled"
+                              : ready
+                              ? "Ready to Execute"
+                              : p.eta > 0
+                              ? "Queued (Timelock)"
+                              : "Awaiting Confirmations"}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {isMultisigOwner && writeTimelock && !p.executed && !p.cancelled && (
+                        <div className="flex gap-2">
+                          {!confirmedByMe[p.id] && (
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                exec(`Confirm Proposal #${p.id}`, () =>
+                                  writeTimelock.confirmTransaction(p.id)
+                                )
+                              }
+                              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                            >
+                              Confirm ({p.confirmations + 1}/{timelockInfo.threshold})
+                            </button>
+                          )}
+                          {ready && (
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                exec(`Execute Proposal #${p.id}`, () =>
+                                  writeTimelock.executeTransaction(p.id)
+                                )
+                              }
+                              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              Execute
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                No Multisig+Timelock proposals queued yet. Any Multisig signer (#0, #9, #10) can propose role changes above.
+              </div>
+            )}
           </div>
         </div>
       )}

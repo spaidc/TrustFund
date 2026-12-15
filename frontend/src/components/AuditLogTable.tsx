@@ -11,6 +11,7 @@ interface AuditLogTableProps {
   campaign?: CampaignData;
   milestones?: MilestoneData[];
   donations?: DonationData[];
+  profiles?: Record<string, string>;
   title?: string;
 }
 
@@ -40,6 +41,7 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({
   campaign,
   milestones,
   donations,
+  profiles = {},
   title = "Immutable On-Chain Audit Log",
 }) => {
   const [filterType, setFilterType] = useState<string>("ALL");
@@ -155,8 +157,13 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({
                       #{ev.campaignId}
                     </td>
                     <td className="px-4 py-3 text-slate-800 max-w-md">{ev.summary}</td>
-                    <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
-                      {shortAddress(ev.actor, 4)}
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {ev.actor && profiles[ev.actor.toLowerCase()] && (
+                        <div className="font-semibold text-slate-900 text-[11px]">
+                          {profiles[ev.actor.toLowerCase()]}
+                        </div>
+                      )}
+                      <div className="font-mono text-slate-600">{shortAddress(ev.actor, 4)}</div>
                     </td>
                     <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
                       <div className="font-mono text-[11px] text-slate-700">

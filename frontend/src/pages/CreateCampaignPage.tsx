@@ -18,7 +18,7 @@ import {
   ProposalProof,
   RegisteredEntityData,
 } from "../types/charity";
-import { parseContractError, shortAddress } from "../utils/format";
+import { parseAssetAmount, parseContractError, shortAddress } from "../utils/format";
 
 interface MilestoneDraft {
   title: string;
@@ -30,14 +30,22 @@ interface MilestoneDraft {
 
 export const CreateCampaignPage: React.FC = () => {
   const navigate = useNavigate();
-  const { account, readRegistry, writeContract, isConnected, connectWallet, triggerRefresh } =
-    useWeb3();
+  const {
+    account,
+    usdcAddress,
+    readRegistry,
+    writeContract,
+    isConnected,
+    connectWallet,
+    triggerRefresh,
+  } = useWeb3();
 
   const [entities, setEntities] = useState<RegisteredEntityData[]>([]);
   const [organizerName, setOrganizerName] = useState("Vietnam Hope Foundation");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState<string>("Disaster Relief");
+  const [currency, setCurrency] = useState<"ETH" | "USDC">("ETH");
   const [location, setLocation] = useState("Central Vietnam");
   const [targetBeneficiaries, setTargetBeneficiaries] = useState("200 flood-affected households");
   const [durationDays, setDurationDays] = useState("14");
@@ -73,22 +81,34 @@ export const CreateCampaignPage: React.FC = () => {
         if (!active) return;
         setEntities(activeList);
 
-        const vendors = activeList.filter(
-          (e) => e.entityType === EntityType.Vendor || e.entityType === EntityType.Both
-        );
+        const vendors = activeList.filter((e) => e.entityType === EntityType.Vendor);
         const beneficiaries = activeList.filter(
-          (e) => e.entityType === EntityType.Beneficiary || e.entityType === EntityType.Both
+          (e) => e.entityType === EntityType.Beneficiary
         );
 
         setMilestones((prev) =>
-          prev.map((m, idx) => ({
-            ...m,
-            vendor: m.vendor || vendors[idx % Math.max(1, vendors.length)]?.wallet || "",
-            beneficiary:
-              m.beneficiary ||
-              beneficiaries[idx % Math.max(1, beneficiaries.length)]?.wallet ||
-              "",
-          }))
+          prev.map((m, idx) => {
+            const chosenVendor =
+              m.vendor || vendors[idx % Math.max(1, vendors.length)]?.wallet || "";
+            const chosenVendorEntity = vendors.find(
+              (v) => v.wallet.toLowerCase() === chosenVendor.toLowerCase()
+            );
+            const compatibleBeneficiaries = chosenVendorEntity
+              ? beneficiaries.filter(
+                  (b) =>
+                    b.wallet.toLowerCase() !== chosenVendorEntity.wallet.toLowerCase() &&
+                    b.verifiedBy.toLowerCase() !== chosenVendorEntity.verifiedBy.toLowerCase()
+                )
+              : beneficiaries;
+            const fallbackPool =
+              compatibleBeneficiaries.length > 0 ? compatibleBeneficiaries : beneficiaries;
+            return {
+              ...m,
+              vendor: chosenVendor,
+              beneficiary:
+                m.beneficiary || fallbackPool[idx % Math.max(1, fallbackPool.length)]?.wallet || "",
+            };
+          })
         );
       } catch (err) {
         console.error(err);
@@ -101,20 +121,22 @@ export const CreateCampaignPage: React.FC = () => {
   }, [readRegistry]);
 
   const activeVendors = useMemo(
-    () =>
-      entities.filter(
-        (e) => e.entityType === EntityType.Vendor || e.entityType === EntityType.Both
-      ),
+    () => entities.filter((e) => e.entityType === EntityType.Vendor),
     [entities]
   );
 
   const activeBeneficiaries = useMemo(
-    () =>
-      entities.filter(
-        (e) => e.entityType === EntityType.Beneficiary || e.entityType === EntityType.Both
-      ),
+    () => entities.filter((e) => e.entityType === EntityType.Beneficiary),
     [entities]
   );
+
+  const entityByWallet = useMemo(() => {
+    const map: Record<string, RegisteredEntityData> = {};
+    entities.forEach((e) => {
+      map[e.wallet.toLowerCase()] = e;
+    });
+    return map;
+  }, [entities]);
 
   const totalGoalEth = useMemo(
     () => milestones.reduce((acc, m) => acc + (Number(m.amountEth) || 0), 0),
@@ -128,6 +150,22 @@ export const CreateCampaignPage: React.FC = () => {
       (m) => m.vendor.toLowerCase() === lower || m.beneficiary.toLowerCase() === lower
     );
   }, [milestones, account]);
+
+  const partySeparationError = useMemo(() => {
+    for (let i = 0; i < milestones.length; i++) {
+      const m = milestones[i];
+      if (!m.vendor || !m.beneficiary) continue;
+      if (m.vendor.toLowerCase() === m.beneficiary.toLowerCase()) {
+        return `Milestone #${i + 1}: Vendor and Beneficiary cannot be the same wallet.`;
+      }
+      const vEnt = entityByWallet[m.vendor.toLowerCase()];
+      const bEnt = entityByWallet[m.beneficiary.toLowerCase()];
+      if (vEnt && bEnt && vEnt.verifiedBy.toLowerCase() === bEnt.verifiedBy.toLowerCase()) {
+        return `Milestone #${i + 1}: Vendor (${vEnt.orgName}) and Beneficiary (${bEnt.orgName}) were attested by the same Verifier (${shortAddress(vEnt.verifiedBy, 4)}). Independent attestors are required.`;
+      }
+    }
+    return null;
+  }, [milestones, entityByWallet]);
 
   const addMilestone = () => {
     if (milestones.length >= 10) return;
@@ -163,6 +201,10 @@ export const CreateCampaignPage: React.FC = () => {
       setError("Organizer wallet cannot be listed as Vendor or Beneficiary.");
       return;
     }
+    if (partySeparationError) {
+      setError(partySeparationError);
+      return;
+    }
 
     for (let i = 0; i < milestones.length; i++) {
       if (!ethers.isAddress(milestones[i].vendor) || !ethers.isAddress(milestones[i].beneficiary)) {
@@ -170,7 +212,7 @@ export const CreateCampaignPage: React.FC = () => {
         return;
       }
       if ((Number(milestones[i].amountEth) || 0) <= 0) {
-        setError(`Milestone #${i + 1} budget must be greater than 0 ETH.`);
+        setError(`Milestone #${i + 1} budget must be greater than 0 ${currency}.`);
         return;
       }
     }
@@ -194,10 +236,11 @@ export const CreateCampaignPage: React.FC = () => {
         proposalJson
       );
 
+      const selectedToken = currency === "USDC" && usdcAddress ? usdcAddress : ethers.ZeroAddress;
       const formattedMilestones = milestones.map((m) => ({
         title: m.title.trim(),
         description: m.description.trim(),
-        amount: ethers.parseEther(m.amountEth),
+        amount: parseAssetAmount(m.amountEth, selectedToken),
         vendor: m.vendor.trim(),
         beneficiary: m.beneficiary.trim(),
       }));
@@ -212,6 +255,7 @@ export const CreateCampaignPage: React.FC = () => {
         description.trim(),
         category,
         uploaded.cid,
+        selectedToken,
         goalWei,
         durationSec,
         executionSec,
@@ -237,7 +281,7 @@ export const CreateCampaignPage: React.FC = () => {
           </h1>
         </div>
         <p className="text-sm text-slate-500 mt-1">
-          Pair a <strong>Verified Vendor</strong> (receives ETH) with an independent{" "}
+          Pair a <strong>Verified Vendor</strong> (receives {currency}) with an independent{" "}
           <strong>Verified Beneficiary</strong> (must accept consent &amp; confirm delivery).
         </p>
       </div>
@@ -354,7 +398,31 @@ export const CreateCampaignPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Escrow Asset *
+              </label>
+              <select
+                value={currency}
+                onChange={(e) => {
+                  const next = e.target.value as "ETH" | "USDC";
+                  setCurrency(next);
+                  setMilestones((prev) =>
+                    prev.map((m, idx) => ({
+                      ...m,
+                      amountEth: next === "USDC" ? (idx === 0 ? "800" : "1200") : idx === 0 ? "0.4" : "0.6",
+                    }))
+                  );
+                }}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="ETH">Native ETH</option>
+                {usdcAddress && (
+                  <option value="USDC">USDC Stablecoin (Recommended — 0 Volatility)</option>
+                )}
+              </select>
+            </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Fundraising Window (Days) *
@@ -395,8 +463,10 @@ export const CreateCampaignPage: React.FC = () => {
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Target Goal:{" "}
-                <strong className="text-emerald-700">{totalGoalEth.toFixed(4)} ETH</strong> &bull;
-                Designated Beneficiaries must accept assignment before Admin approval.
+                <strong className="text-emerald-700">
+                  {totalGoalEth.toFixed(currency === "USDC" ? 2 : 4)} {currency}
+                </strong>{" "}
+                &bull; Designated Beneficiaries must accept assignment before Invoice Verifier approval.
               </p>
             </div>
             <button
@@ -413,6 +483,13 @@ export const CreateCampaignPage: React.FC = () => {
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               Organizer wallet cannot be listed as Vendor or Beneficiary.
+            </div>
+          )}
+
+          {partySeparationError && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              {partySeparationError}
             </div>
           )}
 
@@ -450,7 +527,7 @@ export const CreateCampaignPage: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Budget Cap (ETH) *
+                      Budget Cap ({currency}) *
                     </label>
                     <input
                       type="number"
@@ -479,7 +556,7 @@ export const CreateCampaignPage: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Verified Vendor (Receives ETH) *
+                      Verified Vendor (Receives {currency}) *
                     </label>
                     <select
                       required
@@ -490,7 +567,7 @@ export const CreateCampaignPage: React.FC = () => {
                       <option value="">Select verified vendor...</option>
                       {activeVendors.map((v) => (
                         <option key={v.wallet} value={v.wallet}>
-                          {v.orgName} ({shortAddress(v.wallet, 4)})
+                          {v.orgName} ({shortAddress(v.wallet, 4)} · Verifier {shortAddress(v.verifiedBy, 3)})
                         </option>
                       ))}
                     </select>
@@ -509,7 +586,7 @@ export const CreateCampaignPage: React.FC = () => {
                       <option value="">Select verified beneficiary...</option>
                       {activeBeneficiaries.map((b) => (
                         <option key={b.wallet} value={b.wallet}>
-                          {b.orgName} ({shortAddress(b.wallet, 4)})
+                          {b.orgName} ({shortAddress(b.wallet, 4)} · Verifier {shortAddress(b.verifiedBy, 3)})
                         </option>
                       ))}
                     </select>
@@ -525,13 +602,15 @@ export const CreateCampaignPage: React.FC = () => {
             <ShieldCheck className="h-4 w-4 text-emerald-600" />
             <span>
               Total Target:{" "}
-              <strong className="text-slate-900">{totalGoalEth.toFixed(4)} ETH</strong> across{" "}
-              {milestones.length} milestone(s)
+              <strong className="text-slate-900">
+                {totalGoalEth.toFixed(currency === "USDC" ? 2 : 4)} {currency}
+              </strong>{" "}
+              across {milestones.length} milestone(s)
             </span>
           </div>
           <button
             type="submit"
-            disabled={!isConnected || submitting || selfDealViolation}
+            disabled={!isConnected || submitting || selfDealViolation || Boolean(partySeparationError)}
             className="rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
           >
             {submitting ? "Publishing Proposal..." : "Create Campaign"}

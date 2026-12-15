@@ -43,21 +43,53 @@ async function main() {
   }
 
   const [
-    admin,
-    organizer,
-    donor1,
-    donor2,
-    beneficiary1, // #4 Local Red Cross Relief Unit
-    beneficiary2, // #5 Ban X Primary School Board
-    vendor1, // #6 Central Relief Logistics Supplier
-    vendor2, // #7 Highland Builders & School Supply Co.
-    applicant, // #8 Pending Verification Applicant (Mekong Community Clinic)
+    entityVerifier1, // #0 Entity Verifier #1 (Beneficiary Attestor, Multisig Owner #1)
+    organizer,       // #1 Charity Organizer
+    donor1,          // #2 Donor 1 (Alice)
+    donor2,          // #3 Donor 2 (Bob)
+    beneficiary1,    // #4 Local Red Cross Relief Unit
+    beneficiary2,    // #5 Ban X Primary School Board
+    vendor1,         // #6 Central Relief Logistics Supplier
+    vendor2,         // #7 Highland Builders & School Supply Co.
+    applicant,       // #8 Pending Verification Applicant (Mekong Community Clinic)
+    entityVerifier2, // #9 Entity Verifier #2 (Vendor Attestor, Multisig Owner #2)
+    invoiceVerifier, // #10 Independent Invoice Verifier (Multisig Owner #3)
   ] = await ethers.getSigners();
 
   const registry = await ethers.getContractAt("RecipientRegistry", deployment.registryAddress);
   const trustFund = await ethers.getContractAt("TrustFund", deployment.address);
 
-  console.log(`Seeding TrustFund v3 at ${deployment.address}...`);
+  const eip712Domain = {
+    name: "TrustFund",
+    version: "3.1",
+    chainId: Number(chainId),
+    verifyingContract: deployment.address,
+  };
+  const INVOICE_TYPES = {
+    InvoiceClaim: [
+      { name: "campaignId", type: "uint256" },
+      { name: "milestoneId", type: "uint256" },
+      { name: "voteRound", type: "uint256" },
+      { name: "requestedAmount", type: "uint256" },
+      { name: "vendor", type: "address" },
+      { name: "beneficiary", type: "address" },
+      { name: "proofHash", type: "bytes32" },
+      { name: "deadline", type: "uint256" },
+    ],
+  };
+  const DELIVERY_TYPES = {
+    DeliveryConfirmation: [
+      { name: "campaignId", type: "uint256" },
+      { name: "milestoneId", type: "uint256" },
+      { name: "vendor", type: "address" },
+      { name: "beneficiary", type: "address" },
+      { name: "disbursedAmount", type: "uint256" },
+      { name: "deliveryProofHash", type: "bytes32" },
+      { name: "deadline", type: "uint256" },
+    ],
+  };
+
+  console.log(`Seeding TrustFund v3.1 at ${deployment.address}...`);
 
   // -------------------------------------------------------------------------
   // 1. Register Verified Beneficiaries & Vendors with Structured KYC JSON
@@ -95,51 +127,51 @@ async function main() {
     verifiedDocuments: ["Construction Contractor License", "VAT Tax Compliance Certificate"],
   });
 
-  // EntityType: 0 = Vendor, 1 = Beneficiary, 2 = Both
+  // EntityType: 0 = Vendor (attested by Entity Verifier #2), 1 = Beneficiary (attested by Entity Verifier #1)
   await (
     await registry
-      .connect(admin)
+      .connect(entityVerifier1)
       .registerEntity(
         beneficiary1.address,
         "Local Red Cross Relief Unit",
         "Disaster Relief",
-        2, // Both (can confirm delivery & receive direct cash aid if needed)
+        1,
         kycBen1.cid,
         kycBen1.hash
       )
   ).wait();
   await (
     await registry
-      .connect(admin)
+      .connect(entityVerifier1)
       .registerEntity(
         beneficiary2.address,
         "Ban X Primary School Board",
         "Education",
-        1, // Beneficiary
+        1,
         kycBen2.cid,
         kycBen2.hash
       )
   ).wait();
   await (
     await registry
-      .connect(admin)
+      .connect(entityVerifier2)
       .registerEntity(
         vendor1.address,
         "Central Relief Logistics Supplier",
         "Disaster Relief",
-        0, // Vendor
+        0,
         kycVen1.cid,
         kycVen1.hash
       )
   ).wait();
   await (
     await registry
-      .connect(admin)
+      .connect(entityVerifier2)
       .registerEntity(
         vendor2.address,
         "Highland Builders & School Supply Co.",
         "Education",
-        0, // Vendor
+        0,
         kycVen2.cid,
         kycVen2.hash
       )
@@ -261,6 +293,7 @@ async function main() {
       "Cross-verified flood response: smart contract escrow pays verified supply vendors directly while independent local beneficiaries confirm physical delivery on-chain.",
       "Disaster Relief",
       proposal1.cid,
+      ethers.ZeroAddress,
       ethers.parseEther("1.0"),
       14 * DAY,
       90 * DAY,
@@ -283,10 +316,10 @@ async function main() {
     )
   ).wait();
 
-  // Beneficiaries accept assignments (Consent!) before Verifier approves
+  // Beneficiaries accept assignments (Consent!) before Invoice Verifier approves
   await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(1, 0)).wait();
   await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(1, 1)).wait();
-  await (await trustFund.connect(admin).approveCampaign(1, dd1.cid, dd1.hash)).wait();
+  await (await trustFund.connect(invoiceVerifier).approveCampaign(1, dd1.cid, dd1.hash)).wait();
 
   // Donations: Donor 1 = 0.6 ETH (60%), Donor 2 = 0.4 ETH (40%)
   await (
@@ -300,28 +333,63 @@ async function main() {
       .donate(1, "For the children at Ban X Primary School.", { value: ethers.parseEther("0.4") })
   ).wait();
 
-  // M1: Requested 0.38 ETH (under 0.40 budget — 0.02 ETH saved!), approved, paid to VENDOR 1, confirmed by BENEFICIARY 1
+  const latestBlock = await ethers.provider.getBlock("latest");
+  const sigDeadline = BigInt((latestBlock?.timestamp ?? Math.floor(Date.now() / 1000)) + 3600);
+
+  // M1: Vendor 1 signs EIP-712 InvoiceClaim (0.38 ETH), paid to VENDOR 1, Beneficiary 1 signs EIP-712 DeliveryConfirmation
+  const m1Amt = ethers.parseEther("0.38");
+  const m1VendorSig = await vendor1.signTypedData(eip712Domain, INVOICE_TYPES, {
+    campaignId: 1n,
+    milestoneId: 0n,
+    voteRound: 1n,
+    requestedAmount: m1Amt,
+    vendor: vendor1.address,
+    beneficiary: beneficiary1.address,
+    proofHash: invoice1.hash,
+    deadline: sigDeadline,
+  });
   await (
     await trustFund
       .connect(organizer)
-      .requestMilestoneRelease(1, 0, ethers.parseEther("0.38"), invoice1.cid, invoice1.hash)
+      .requestMilestoneRelease(1, 0, m1Amt, invoice1.cid, invoice1.hash, sigDeadline, m1VendorSig)
   ).wait();
   await (await trustFund.connect(donor1).voteMilestone(1, 0, true)).wait();
   await (await trustFund.connect(organizer).releaseMilestoneFunds(1, 0)).wait();
+
+  const m1BenSig = await beneficiary1.signTypedData(eip712Domain, DELIVERY_TYPES, {
+    campaignId: 1n,
+    milestoneId: 0n,
+    vendor: vendor1.address,
+    beneficiary: beneficiary1.address,
+    disbursedAmount: m1Amt,
+    deliveryProofHash: delivery1.hash,
+    deadline: sigDeadline,
+  });
   await (
     await trustFund
       .connect(beneficiary1)
-      .confirmReceipt(1, 0, delivery1.cid, delivery1.hash)
+      .confirmReceipt(1, 0, delivery1.cid, delivery1.hash, sigDeadline, m1BenSig)
   ).wait();
 
-  // M2: Requested 0.60 ETH, Donor 2 voted (40%), Verifier endorsed, waiting for Donor 1!
+  // M2: Vendor 2 signs EIP-712 InvoiceClaim (0.60 ETH), Donor 2 voted (40%), Invoice Verifier (#10) endorsed!
+  const m2Amt = ethers.parseEther("0.60");
+  const m2VendorSig = await vendor2.signTypedData(eip712Domain, INVOICE_TYPES, {
+    campaignId: 1n,
+    milestoneId: 1n,
+    voteRound: 1n,
+    requestedAmount: m2Amt,
+    vendor: vendor2.address,
+    beneficiary: beneficiary2.address,
+    proofHash: invoice2.hash,
+    deadline: sigDeadline,
+  });
   await (
     await trustFund
       .connect(organizer)
-      .requestMilestoneRelease(1, 1, ethers.parseEther("0.60"), invoice2.cid, invoice2.hash)
+      .requestMilestoneRelease(1, 1, m2Amt, invoice2.cid, invoice2.hash, sigDeadline, m2VendorSig)
   ).wait();
   await (await trustFund.connect(donor2).voteMilestone(1, 1, true)).wait();
-  await (await trustFund.connect(admin).verifierEndorseMilestone(1, 1)).wait();
+  await (await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(1, 1)).wait();
 
   // -------------------------------------------------------------------------
   // Campaign #2: Active Fundraising Campaign
@@ -354,6 +422,7 @@ async function main() {
       "Installing 5 community-grade solar-powered water filtration stations with independent delivery confirmation by the local Red Cross.",
       "Clean Water",
       proposal2.cid,
+      ethers.ZeroAddress,
       ethers.parseEther("2.0"),
       21 * DAY,
       120 * DAY,
@@ -377,7 +446,7 @@ async function main() {
   ).wait();
   await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(2, 0)).wait();
   await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(2, 1)).wait();
-  await (await trustFund.connect(admin).approveCampaign(2, dd2.cid, dd2.hash)).wait();
+  await (await trustFund.connect(invoiceVerifier).approveCampaign(2, dd2.cid, dd2.hash)).wait();
   await (
     await trustFund
       .connect(donor1)
@@ -408,6 +477,7 @@ async function main() {
       "Cancelled after third-party vehicle supplier withdrew quotation. 100% of donor funds are refundable on-chain.",
       "Healthcare",
       proposal3.cid,
+      ethers.ZeroAddress,
       ethers.parseEther("1.5"),
       10 * DAY,
       60 * DAY,
@@ -423,7 +493,7 @@ async function main() {
     )
   ).wait();
   await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(3, 0)).wait();
-  await (await trustFund.connect(admin).approveCampaign(3, dd3.cid, dd3.hash)).wait();
+  await (await trustFund.connect(invoiceVerifier).approveCampaign(3, dd3.cid, dd3.hash)).wait();
   await (
     await trustFund
       .connect(donor1)
@@ -436,7 +506,7 @@ async function main() {
   ).wait();
   await (
     await trustFund
-      .connect(admin)
+      .connect(invoiceVerifier)
       .cancelCampaign(3, "Supplier failed compliance audit — 100% escrow refund unlocked.")
   ).wait();
 
@@ -458,6 +528,7 @@ async function main() {
       "Providing 300 thermal winter jackets and full textbook sets for primary students in Lao Cai highlands before winter.",
       "Education",
       proposal4.cid,
+      ethers.ZeroAddress,
       ethers.parseEther("0.8"),
       30 * DAY,
       60 * DAY,
@@ -473,13 +544,178 @@ async function main() {
     )
   ).wait();
 
+  // -------------------------------------------------------------------------
+  // Campaign #5: Stablecoin (USDC) Demo Campaign (Zero ETH Volatility!)
+  // -------------------------------------------------------------------------
+  if (deployment.usdcAddress) {
+    const usdc = await ethers.getContractAt("MockUSDC", deployment.usdcAddress);
+    await (await usdc.mint(donor1.address, 10_000n * 1_000_000n)).wait();
+    await (await usdc.mint(donor2.address, 10_000n * 1_000_000n)).wait();
+
+    const proposal5 = storeStructuredProof("campaign5-usdc-proposal.json", {
+      type: "proposal",
+      title: "Maternal Health Diagnostics — USDC Stablecoin Escrow",
+      summary:
+        "Price-stable USD-denominated charity escrow using 6-decimal USDC so medical equipment quotes never fluctuate with ETH price.",
+      location: "Dak Lak Highland Commune",
+      targetBeneficiaries: "400 expectant mothers",
+      budgetBreakdown: [
+        { item: "Portable Ultrasound Unit (Vendor)", estimatedEth: "1200 USDC" },
+        { item: "Sterilization & Prenatal Kits", estimatedEth: "800 USDC" },
+      ],
+    });
+    const dd5 = storeStructuredProof("campaign5-usdc-dd.json", {
+      type: "due_diligence",
+      reviewedBy: "TrustFund Independent Invoice Verifier",
+      checks: [
+        { label: "USDC stablecoin address verified against Registry allowlist", passed: true },
+        { label: "Vendor & Beneficiary attested by distinct Entity Verifiers", passed: true },
+      ],
+      notes: "Approved for USD-pegged stablecoin fundraising.",
+    });
+
+    await (
+      await trustFund.connect(organizer).createCampaign(
+        "Vietnam Hope Foundation",
+        "Maternal Health Diagnostics — USDC Stablecoin Escrow",
+        "Price-stable charity escrow denominated in USDC (6 decimals) to eliminate cryptocurrency volatility between donation and vendor payout.",
+        "Healthcare",
+        proposal5.cid,
+        deployment.usdcAddress,
+        2_000n * 1_000_000n,
+        21 * DAY,
+        90 * DAY,
+        [
+          {
+            title: "Portable Ultrasound Unit",
+            description: "Medical supplier delivers unit; Red Cross confirms installation.",
+            amount: 1_200n * 1_000_000n,
+            vendor: vendor1.address,
+            beneficiary: beneficiary1.address,
+          },
+          {
+            title: "Sterilization & Prenatal Kits",
+            description: "Contractor delivers clinic kits; School Board confirms community handover.",
+            amount: 800n * 1_000_000n,
+            vendor: vendor2.address,
+            beneficiary: beneficiary2.address,
+          },
+        ]
+      )
+    ).wait();
+    await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(5, 0)).wait();
+    await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(5, 1)).wait();
+    await (await trustFund.connect(invoiceVerifier).approveCampaign(5, dd5.cid, dd5.hash)).wait();
+
+    await (await usdc.connect(donor1).approve(deployment.address, 1_200n * 1_000_000n)).wait();
+    await (
+      await trustFund
+        .connect(donor1)
+        .donateToken(5, 1_200n * 1_000_000n, "Stablecoin aid — zero FX risk!")
+    ).wait();
+
+    // -----------------------------------------------------------------------
+    // P3: Closed-Loop ERC-1155 Last-Mile Aid Voucher Program (WFP Model)
+    // -----------------------------------------------------------------------
+    if (deployment.voucherAddress) {
+      const voucher = await ethers.getContractAt("AidVoucher1155", deployment.voucherAddress);
+      const unitUsdc = 50n * 1_000_000n; // 50 USDC per household voucher
+      const maxSupply = 10n;
+      const totalVoucherFund = unitUsdc * maxSupply; // 500 USDC
+
+      await (await usdc.mint(organizer.address, totalVoucherFund)).wait();
+      await (await usdc.connect(organizer).approve(deployment.voucherAddress, totalVoucherFund)).wait();
+
+      const voucherMeta = storeStructuredProof("voucher-program-1.json", {
+        type: "proposal",
+        title: "Quang Tri Food & Clean Water Household Vouchers (50 USDC each)",
+        summary:
+          "Soulbound ERC-1155 vouchers redeemable exclusively at whitelisted local suppliers; supports gasless EIP-712 redemption.",
+        location: "Hai Lang District, Quang Tri",
+        targetBeneficiaries: "10 flood-affected households",
+      });
+
+      await (
+        await voucher
+          .connect(organizer)
+          .createProgram(
+            5,
+            deployment.usdcAddress,
+            unitUsdc,
+            maxSupply,
+            60 * DAY,
+            "Quang Tri Household Food Vouchers (50 USDC)",
+            "Disaster Relief",
+            voucherMeta.cid
+          )
+      ).wait();
+
+      await (
+        await voucher
+          .connect(organizer)
+          .issueVouchers(1, [beneficiary1.address, beneficiary2.address], [3n, 2n])
+      ).wait();
+
+      // Seed 1 gasless EIP-712 redemption by Beneficiary #4 at Vendor #6 (Vendor relays & pays gas!)
+      const voucherReceipt = storeStructuredProof("voucher1-redemption-1.json", {
+        type: "voucher_receipt",
+        programId: 1,
+        vendor: "Central Relief Logistics Supplier",
+        beneficiary: "Local Red Cross Relief Unit",
+        items: ["20kg Rice", "2 Cartons Clean Water", "Emergency Hygiene Kit"],
+        valueUsdc: "50.00",
+      });
+      const vDomain = {
+        name: "AidVoucher1155",
+        version: "1",
+        chainId: Number(chainId),
+        verifyingContract: deployment.voucherAddress,
+      };
+      const VOUCHER_REDEEM_TYPES = {
+        VoucherRedemption: [
+          { name: "programId", type: "uint256" },
+          { name: "beneficiary", type: "address" },
+          { name: "vendor", type: "address" },
+          { name: "quantity", type: "uint256" },
+          { name: "receiptHash", type: "bytes32" },
+          { name: "nonce", type: "uint256" },
+          { name: "deadline", type: "uint256" },
+        ],
+      };
+      const vSig = await beneficiary1.signTypedData(vDomain, VOUCHER_REDEEM_TYPES, {
+        programId: 1n,
+        beneficiary: beneficiary1.address,
+        vendor: vendor1.address,
+        quantity: 1n,
+        receiptHash: voucherReceipt.hash,
+        nonce: 0n,
+        deadline: sigDeadline,
+      });
+      await (
+        await voucher
+          .connect(vendor1)
+          .redeemVoucherWithSignature(
+            1,
+            beneficiary1.address,
+            vendor1.address,
+            1,
+            voucherReceipt.cid,
+            voucherReceipt.hash,
+            sigDeadline,
+            vSig
+          )
+      ).wait();
+    }
+  }
+
   console.log("\n====================================================");
-  console.log("TrustFund v3 seeded successfully!");
+  console.log("TrustFund v3.2 seeded successfully!");
   console.log("  Structured JSON Proofs stored in: storage/proofs/");
-  console.log("  Campaign #1: Active (M1 paid 0.38 ETH to Vendor #6 & confirmed by Beneficiary #4; M2 Voting)");
-  console.log("  Campaign #2: Active (25% funded)");
-  console.log("  Campaign #3: Cancelled (0.5 ETH refundable)");
-  console.log("  Campaign #4: Pending (Awaiting Beneficiary #5 Consent -> Admin Approve)");
+  console.log("  Campaign #1: Active ETH (M1 paid 0.38 ETH to Vendor #6 & confirmed by Beneficiary #4; M2 Voting)");
+  console.log("  Campaign #2: Active ETH (25% funded)");
+  console.log("  Campaign #3: Cancelled ETH (0.5 ETH refundable)");
+  console.log("  Campaign #4: Pending ETH (Awaiting Beneficiary #5 Consent -> Invoice Verifier Approve)");
+  console.log("  Campaign #5: Active USDC Stablecoin (1,200 / 2,000 USDC funded!)");
   console.log("  Pending Registry Application: Account #8 (Mekong Rural Health Clinic)");
   console.log("====================================================");
 }

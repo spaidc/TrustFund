@@ -10,7 +10,7 @@ import {
   MilestoneStatus,
   getCampaignStatusLabel,
 } from "../types/charity";
-import { formatDateTime, formatEth, shortAddress } from "../utils/format";
+import { formatAsset, formatDateTime, getAssetSymbol, shortAddress } from "../utils/format";
 import {
   computeDonorAccountPosition,
   computeExpectedMilestonePayout,
@@ -21,6 +21,7 @@ interface DonationPassportCardProps {
   campaign: CampaignData;
   milestones: MilestoneData[];
   claimedRefund?: boolean;
+  donorName?: string | null;
 }
 
 export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
@@ -28,7 +29,10 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
   campaign,
   milestones,
   claimedRefund = false,
+  donorName,
 }) => {
+  const symbol = getAssetSymbol(campaign.token);
+  const fmt = (v: bigint) => `${formatAsset(v, campaign.token)} ${symbol}`;
   const raised = campaign.raisedAmount;
   const shareRatio =
     raised > 0n ? Number((donation.amount * 10000n) / raised) / 100 : 0;
@@ -60,9 +64,11 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
         </div>
         <div className="mt-2 flex flex-wrap items-baseline justify-between gap-3">
           <div>
-            <div className="text-2xl font-bold">{formatEth(donation.amount)} ETH</div>
+            <div className="text-2xl font-bold">{fmt(donation.amount)}</div>
             <div className="text-xs text-emerald-100 mt-0.5">
-              Donor: <span className="font-mono">{shortAddress(donation.donor, 6)}</span> &bull;{" "}
+              Donor:{" "}
+              {donorName && <strong className="text-white mr-1">{donorName}</strong>}
+              <span className="font-mono">({shortAddress(donation.donor, 6)})</span> &bull;{" "}
               {formatDateTime(donation.timestamp)}
             </div>
           </div>
@@ -102,19 +108,19 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
             <div className="text-[11px] font-medium text-emerald-700">To Recipients</div>
             <div className="text-sm font-bold text-emerald-900 mt-0.5">
-              {formatEth(myDisbursed)} ETH
+              {fmt(myDisbursed)}
             </div>
           </div>
           <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5">
             <div className="text-[11px] font-medium text-amber-700">In Escrow</div>
             <div className="text-sm font-bold text-amber-900 mt-0.5">
-              {formatEth(myEscrow)} ETH
+              {fmt(myEscrow)}
             </div>
           </div>
           <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5">
             <div className="text-[11px] font-medium text-rose-700">Refunded</div>
             <div className="text-sm font-bold text-rose-900 mt-0.5">
-              {formatEth(myRefunded)} ETH
+              {fmt(myRefunded)}
             </div>
           </div>
         </div>
@@ -152,7 +158,7 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
                   </div>
                   <div className="text-right">
                     <div className="font-bold text-slate-900">
-                      {formatEth(myShareOfMs)} ETH
+                      {fmt(myShareOfMs)}
                     </div>
                     <span
                       className={`mt-0.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
@@ -176,7 +182,7 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
         {myRefunded > 0n && (
           <div className="flex items-center gap-1.5 text-xs text-rose-700 font-medium">
             <RotateCcw className="h-3.5 w-3.5" />
-            You have claimed {formatEth(myRefunded)} ETH back from escrow.
+            You have claimed {fmt(myRefunded)} back from escrow.
           </div>
         )}
       </div>

@@ -1,19 +1,21 @@
 import { CampaignData, MilestoneData, MilestoneStatus } from "../types/charity";
 
 /**
- * Computes actual or expected milestone payout matching TrustFund v3:
+ * Computes actual or expected milestone payout matching TrustFund v3 (P0 hardened):
  * - Disbursed/Confirmed -> actual `disbursedAmount`
  * - Voting/Approved -> exact `requestedAmount` submitted on invoice
- * - Locked -> planned budget boosted pro-rata if overfunded
+ * - Locked -> strictly capped at planned `milestone.amount` (overfunding surplus always refunds)
  */
 export function computeExpectedMilestonePayout(
-  campaign: CampaignData,
-  milestones: MilestoneData[],
+  _campaign: CampaignData,
+  _milestones: MilestoneData[],
   milestone: MilestoneData
 ): bigint {
   if (
     milestone.status === MilestoneStatus.Disbursed ||
-    milestone.status === MilestoneStatus.Confirmed
+    milestone.status === MilestoneStatus.Confirmed ||
+    milestone.status === MilestoneStatus.Disputed ||
+    milestone.status === MilestoneStatus.Unconfirmed
   ) {
     return milestone.disbursedAmount > 0n ? milestone.disbursedAmount : milestone.amount;
   }
@@ -24,21 +26,6 @@ export function computeExpectedMilestonePayout(
     milestone.requestedAmount > 0n
   ) {
     return milestone.requestedAmount;
-  }
-
-  const availableEscrow =
-    campaign.raisedAmount > campaign.disbursedAmount
-      ? campaign.raisedAmount - campaign.disbursedAmount
-      : 0n;
-
-  const undisbursed = milestones.filter(
-    (m) => m.status !== MilestoneStatus.Disbursed && m.status !== MilestoneStatus.Confirmed
-  );
-  const remainingPlanned = undisbursed.reduce((acc, m) => acc + m.amount, 0n);
-
-  if (availableEscrow > remainingPlanned && remainingPlanned > 0n) {
-    if (undisbursed.length === 1) return availableEscrow;
-    return (availableEscrow * milestone.amount) / remainingPlanned;
   }
 
   return milestone.amount;

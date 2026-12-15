@@ -12,6 +12,8 @@ export enum MilestoneStatus {
   Approved = 2,
   Disbursed = 3,
   Confirmed = 4,
+  Disputed = 5,
+  Unconfirmed = 6,
 }
 
 export enum EntityType {
@@ -65,6 +67,7 @@ export interface CampaignData {
   metadataCID: string;
   dueDiligenceCID: string;
   dueDiligenceHash: string;
+  token: string;
   goalAmount: bigint;
   raisedAmount: bigint;
   disbursedAmount: bigint;
@@ -145,8 +148,49 @@ export interface AuditEvent {
   extra?: Record<string, string>;
 }
 
+export interface GovernanceProposalData {
+  id: number;
+  target: string;
+  value: bigint;
+  data: string;
+  description: string;
+  confirmations: number;
+  eta: number;
+  executed: boolean;
+  cancelled: boolean;
+}
+
+export interface VoucherProgramData {
+  id: number;
+  campaignId: number;
+  sponsor: string;
+  token: string;
+  unitValue: bigint;
+  maxSupply: number;
+  issuedCount: number;
+  redeemedCount: number;
+  expiry: number;
+  title: string;
+  category: string;
+  metadataCID: string;
+  reclaimed: boolean;
+  myBalance?: number;
+}
+
+export interface CampaignMetaData {
+  goalReachedDonationId: number;
+  goalReachedRaised: bigint;
+  goalReachedDonorCount: number;
+  refundOpenedAt: number;
+  claimedRefundCount: number;
+  sweptAmount: bigint;
+  dustSwept: boolean;
+  refundDeadline: number;
+}
+
 export interface CampaignBundle {
   campaign: CampaignData;
+  campaignMeta?: CampaignMetaData;
   milestones: MilestoneData[];
   donations: DonationData[];
   donors: DonorShare[];
@@ -276,5 +320,15 @@ export const MILESTONE_STATUS_META: Record<
     label: "Delivery Confirmed by Beneficiary",
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     colorHex: "#10b981",
+  },
+  [MilestoneStatus.Disputed]: {
+    label: "Disputed — Delivery / Flag Review",
+    badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
+    colorHex: "#f43f5e",
+  },
+  [MilestoneStatus.Unconfirmed]: {
+    label: "Unconfirmed — Delivery Failed",
+    badgeClass: "bg-slate-200 text-slate-800 border-slate-300",
+    colorHex: "#334155",
   },
 };

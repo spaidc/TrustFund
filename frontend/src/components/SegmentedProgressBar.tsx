@@ -1,7 +1,7 @@
 import React from "react";
 import { ethers } from "ethers";
 import { MilestoneData, MilestoneStatus } from "../types/charity";
-import { formatEth } from "../utils/format";
+import { formatAsset, getAssetDecimals, getAssetSymbol } from "../utils/format";
 
 interface SegmentedProgressBarProps {
   raisedAmount: bigint;
@@ -9,6 +9,7 @@ interface SegmentedProgressBarProps {
   disbursedAmount: bigint;
   refundedAmount?: bigint;
   milestones?: MilestoneData[];
+  token?: string;
   compact?: boolean;
 }
 
@@ -18,18 +19,22 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
   disbursedAmount,
   refundedAmount = 0n,
   milestones = [],
+  token,
   compact = false,
 }) => {
-  const goalNum = Number(ethers.formatEther(goalAmount));
-  const raisedNum = Number(ethers.formatEther(raisedAmount));
-  const disbursedNum = Number(ethers.formatEther(disbursedAmount));
-  const refundedNum = Number(ethers.formatEther(refundedAmount));
+  const dec = getAssetDecimals(token);
+  const symbol = getAssetSymbol(token);
+  const goalNum = Number(ethers.formatUnits(goalAmount, dec));
+  const raisedNum = Number(ethers.formatUnits(raisedAmount, dec));
+  const disbursedNum = Number(ethers.formatUnits(disbursedAmount, dec));
+  const refundedNum = Number(ethers.formatUnits(refundedAmount, dec));
 
   const confirmedNum = milestones
     .filter((m) => m.status === MilestoneStatus.Confirmed)
     .reduce(
       (acc, m) =>
-        acc + Number(ethers.formatEther(m.disbursedAmount > 0n ? m.disbursedAmount : m.amount)),
+        acc +
+        Number(ethers.formatUnits(m.disbursedAmount > 0n ? m.disbursedAmount : m.amount, dec)),
       0
     );
 
@@ -55,7 +60,7 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
 
   let runningTotal = 0;
   const markers = milestones.map((m, idx) => {
-    runningTotal += Number(ethers.formatEther(m.amount));
+    runningTotal += Number(ethers.formatUnits(m.amount, dec));
     const pct = barScale > 0 ? Math.min(100, (runningTotal / barScale) * 100) : 0;
     return { label: `M${idx + 1}`, pct };
   });
@@ -65,16 +70,18 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
       <div className="flex items-baseline justify-between mb-1.5">
         <div className="flex items-baseline gap-1.5">
           <span className={compact ? "text-sm font-bold text-slate-900" : "text-lg font-bold text-slate-900"}>
-            {formatEth(raisedAmount)} ETH
+            {formatAsset(raisedAmount, token)} {symbol}
           </span>
-          <span className="text-xs text-slate-500">of {formatEth(goalAmount)} ETH</span>
+          <span className="text-xs text-slate-500">
+            of {formatAsset(goalAmount, token)} {symbol}
+          </span>
         </div>
         <span
           className={`text-xs font-semibold ${
             rawFundedPct > 100 ? "text-emerald-600" : "text-slate-700"
           }`}
         >
-          {rawFundedPct.toFixed(0)}%{rawFundedPct > 100 ? " (Stretch!)" : ""}
+          {rawFundedPct.toFixed(0)}%{rawFundedPct > 100 ? " (Overfunded — Excess Refundable)" : ""}
         </span>
       </div>
 
@@ -83,28 +90,28 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
           <div
             style={{ width: `${confirmedPct}%` }}
             className="h-full bg-emerald-500 transition-all duration-500"
-            title={`Delivered: ${confirmedNum.toFixed(4)} ETH`}
+            title={`Delivered: ${confirmedNum.toFixed(4)} ${symbol}`}
           />
         )}
         {disbursedPendingPct > 0 && (
           <div
             style={{ width: `${disbursedPendingPct}%` }}
             className="h-full bg-sky-500 transition-all duration-500"
-            title={`Sent to Recipient: ${disbursedPendingNum.toFixed(4)} ETH`}
+            title={`Sent to Recipient: ${disbursedPendingNum.toFixed(4)} ${symbol}`}
           />
         )}
         {escrowPct > 0 && (
           <div
             style={{ width: `${escrowPct}%` }}
             className="h-full bg-amber-400 transition-all duration-500"
-            title={`In Escrow: ${escrowNum.toFixed(4)} ETH`}
+            title={`In Escrow: ${escrowNum.toFixed(4)} ${symbol}`}
           />
         )}
         {refundedPct > 0 && (
           <div
             style={{ width: `${refundedPct}%` }}
             className="h-full bg-rose-400 transition-all duration-500"
-            title={`Refunded: ${refundedNum.toFixed(4)} ETH`}
+            title={`Refunded: ${refundedNum.toFixed(4)} ${symbol}`}
           />
         )}
         {markers.slice(0, -1).map((marker) => (
@@ -120,22 +127,22 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
         <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            Delivered ({confirmedNum.toFixed(2)} ETH)
+            Delivered ({confirmedNum.toFixed(2)} {symbol})
           </span>
           {disbursedPendingNum > 0 && (
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-sky-500" />
-              Sent ({disbursedPendingNum.toFixed(2)} ETH)
+              Sent ({disbursedPendingNum.toFixed(2)} {symbol})
             </span>
           )}
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-amber-400" />
-            In Escrow ({escrowNum.toFixed(2)} ETH)
+            In Escrow ({escrowNum.toFixed(2)} {symbol})
           </span>
           {refundedNum > 0 && (
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-rose-400" />
-              Refunded ({refundedNum.toFixed(2)} ETH)
+              Refunded ({refundedNum.toFixed(2)} {symbol})
             </span>
           )}
         </div>

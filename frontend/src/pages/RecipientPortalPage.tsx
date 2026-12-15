@@ -14,10 +14,17 @@ import {
 } from "lucide-react";
 import { useWeb3 } from "../context/Web3Context";
 import {
+  CONSENT_EIP712_TYPES,
+  DELIVERY_EIP712_TYPES,
+  VOUCHER_REDEEM_EIP712_TYPES,
   fetchAllCampaigns,
+  fetchAllEntities,
   fetchAllMilestonesByCampaign,
+  fetchVoucherPrograms,
+  getEip712Domain,
+  getVoucherEip712Domain,
 } from "../services/contractService";
-import { uploadProofFile, uploadStructuredProof } from "../services/ipfsService";
+import { relayMetaTx, uploadProofFile, uploadStructuredProof } from "../services/ipfsService";
 import {
   ApplicationStatus,
   CAMPAIGN_CATEGORIES,
@@ -30,11 +37,15 @@ import {
   MilestoneData,
   MilestoneStatus,
   RegisteredEntityData,
+  VoucherProgramData,
 } from "../types/charity";
 import {
+  formatAsset,
   formatDateTime,
   formatEth,
   formatTimeRemaining,
+  getAssetSymbol,
+  isTokenCampaign,
   parseContractError,
   shortAddress,
 } from "../utils/format";
@@ -51,10 +62,16 @@ interface AssignedItem {
 export const RecipientPortalPage: React.FC = () => {
   const {
     account,
+    chainId,
+    signer,
+    contractAddress,
+    voucherAddress,
     readContract,
     writeContract,
     readRegistry,
     writeRegistry,
+    readVouchers,
+    writeVouchers,
     isConnected,
     connectWallet,
     refreshTick,
@@ -63,6 +80,9 @@ export const RecipientPortalPage: React.FC = () => {
 
   const [myEntity, setMyEntity] = useState<RegisteredEntityData | null>(null);
   const [items, setItems] = useState<AssignedItem[]>([]);
+  const [voucherPrograms, setVoucherPrograms] = useState<VoucherProgramData[]>([]);
+  const [whitelistedVendors, setWhitelistedVendors] = useState<RegisteredEntityData[]>([]);
+  const [redeemVendorMap, setRedeemVendorMap] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
 
   // Delivery & Impact structured form
@@ -105,9 +125,11 @@ export const RecipientPortalPage: React.FC = () => {
       }
       setLoading(true);
       try {
-        const [campaigns, rawEntity] = await Promise.all([
+        const [campaigns, rawEntity, allEntities, programs] = await Promise.all([
           fetchAllCampaigns(readContract),
           readRegistry.getEntity(account),
+          fetchAllEntities(readRegistry),
+          readVouchers ? fetchVoucherPrograms(readVouchers, account).catch(() => []) : Promise.resolve([]),
         ]);
         const msMap = await fetchAllMilestonesByCampaign(readContract, campaigns);
         const lower = account.toLowerCase();
@@ -124,6 +146,20 @@ export const RecipientPortalPage: React.FC = () => {
 
         if (!active) return;
         setItems(mine);
+        setVoucherPrograms(programs);
+        const vendors = allEntities.filter(
+          (e) => e.active && e.entityType === EntityType.Vendor && e.wallet.toLowerCase() !== lower
+        );
+        setWhitelistedVendors(vendors);
+        if (vendors.length > 0) {
+          setRedeemVendorMap((prev) => {
+            const next = { ...prev };
+            programs.forEach((p) => {
+              if (!next[p.id]) next[p.id] = vendors[0].wallet;
+            });
+            return next;
+          });
+        }
         if (rawEntity && rawEntity.wallet && rawEntity.wallet !== "0x0000000000000000000000000000000000000000") {
           setMyEntity({
             wallet: rawEntity.wallet,
@@ -151,7 +187,7 @@ export const RecipientPortalPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [readContract, readRegistry, account, refreshTick]);
+  }, [readContract, readRegistry, readVouchers, account, refreshTick]);
 
   const pendingConsents = useMemo(
     () =>
@@ -165,26 +201,35 @@ export const RecipientPortalPage: React.FC = () => {
   );
 
   const stats = useMemo(() => {
-    let vendorPaidWei = 0n;
+    let vendorPaidEth = 0n;
+    let vendorPaidUsdc = 0n;
     let awaitingConfirmCount = 0;
     let confirmedCount = 0;
 
-    for (const { milestone, asVendor, asBeneficiary } of items) {
+    for (const { campaign, milestone, asVendor, asBeneficiary } of items) {
       if (asVendor && milestone.status >= MilestoneStatus.Disbursed) {
-        vendorPaidWei +=
+        const paidAmt =
           milestone.disbursedAmount > 0n ? milestone.disbursedAmount : milestone.amount;
+        if (isTokenCampaign(campaign.token)) {
+          vendorPaidUsdc += paidAmt;
+        } else {
+          vendorPaidEth += paidAmt;
+        }
       }
       if (asBeneficiary && milestone.status === MilestoneStatus.Disbursed) awaitingConfirmCount++;
       if (asBeneficiary && milestone.status === MilestoneStatus.Confirmed) confirmedCount++;
     }
 
     return {
-      vendorPaidWei,
+      vendorPaidEth,
+      vendorPaidUsdc,
       pendingConsentCount: pendingConsents.length,
       awaitingConfirmCount,
       confirmedCount,
     };
   }, [items, pendingConsents]);
+
+  const fmtUsdc = (v: bigint) => formatAsset(v, "0x0000000000000000000000000000000000000001");
 
   const runTx = async (label: string, fn: () => Promise<{ wait: () => Promise<unknown> }>) => {
     setBusy(true);
@@ -201,8 +246,123 @@ export const RecipientPortalPage: React.FC = () => {
     }
   };
 
-  const handleConfirmDelivery = async (campaignId: number, milestoneId: number) => {
-    if (!writeContract) return;
+  const handleGaslessAccept = async (campaignId: number, milestoneId: number) => {
+    if (!signer || !contractAddress || !account) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+      const sig = await signer.signTypedData(
+        getEip712Domain(chainId, contractAddress),
+        CONSENT_EIP712_TYPES,
+        {
+          campaignId: BigInt(campaignId),
+          milestoneId: BigInt(milestoneId),
+          beneficiary: account,
+          deadline,
+        }
+      );
+      const relayed = await relayMetaTx(chainId, "acceptMilestoneAssignmentBySig", {
+        campaignId,
+        milestoneId,
+        sigDeadline: deadline.toString(),
+        beneficiarySignature: sig,
+      });
+      setNotice({
+        type: "success",
+        text: `Gasless Consent relayed by Paymaster (${shortAddress(relayed.relayedBy, 4)}) — 0 ETH gas paid!`,
+      });
+      triggerRefresh();
+    } catch (err) {
+      setNotice({ type: "error", text: parseContractError(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRedeemVoucher = async (program: VoucherProgramData, gasless: boolean) => {
+    if (!signer || !account || !voucherAddress) return;
+    const vendorAddr = redeemVendorMap[program.id];
+    if (!vendorAddr) {
+      setNotice({ type: "error", text: "Select a whitelisted Vendor first." });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const vendorObj = whitelistedVendors.find(
+        (v) => v.wallet.toLowerCase() === vendorAddr.toLowerCase()
+      );
+      const receipt = await uploadStructuredProof(`voucher-${program.id}-${Date.now()}.json`, {
+        type: "voucher_receipt",
+        programId: program.id,
+        vendor: vendorObj?.orgName || vendorAddr,
+        beneficiary: myEntity?.orgName || account,
+        items: [`1x ${program.title}`],
+        value: `${formatAsset(program.unitValue, program.token)} ${getAssetSymbol(program.token)}`,
+      });
+
+      if (gasless) {
+        if (!readVouchers) throw new Error("Voucher contract unavailable.");
+        const nonce: bigint = await readVouchers.nonces(account);
+        const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+        const sig = await signer.signTypedData(
+          getVoucherEip712Domain(chainId, voucherAddress),
+          VOUCHER_REDEEM_EIP712_TYPES,
+          {
+            programId: BigInt(program.id),
+            beneficiary: account,
+            vendor: vendorAddr,
+            quantity: 1n,
+            receiptHash: receipt.sha256Hash,
+            nonce,
+            deadline,
+          }
+        );
+        const relayed = await relayMetaTx(chainId, "redeemVoucherWithSignature", {
+          programId: program.id,
+          beneficiary: account,
+          vendor: vendorAddr,
+          quantity: 1,
+          receiptCID: receipt.cid,
+          receiptHash: receipt.sha256Hash,
+          sigDeadline: deadline.toString(),
+          beneficiarySignature: sig,
+        });
+        setNotice({
+          type: "success",
+          text: `Voucher redeemed gaslessly via Paymaster (${shortAddress(relayed.relayedBy, 4)})! Vendor paid atomically.`,
+        });
+      } else {
+        if (!writeVouchers) throw new Error("Voucher contract unavailable.");
+        const tx = await writeVouchers.redeemVoucher(
+          program.id,
+          vendorAddr,
+          1,
+          receipt.cid,
+          receipt.sha256Hash
+        );
+        await tx.wait();
+        setNotice({
+          type: "success",
+          text: `Redeemed 1 voucher at ${vendorObj?.orgName || shortAddress(vendorAddr)}!`,
+        });
+      }
+      triggerRefresh();
+    } catch (err) {
+      setNotice({ type: "error", text: parseContractError(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDelivery = async (
+    campaignId: number,
+    milestone: MilestoneData,
+    gasless = false
+  ) => {
+    if (!signer || !contractAddress) return;
+    if (!gasless && !writeContract) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -231,21 +391,56 @@ export const RecipientPortalPage: React.FC = () => {
       };
 
       const uploaded = await uploadStructuredProof(
-        `delivery-c${campaignId}-m${milestoneId + 1}.json`,
+        `delivery-c${campaignId}-m${milestone.id + 1}.json`,
         payload
       );
 
-      const tx = await writeContract.confirmReceipt(
-        campaignId,
-        milestoneId,
-        uploaded.cid,
-        uploaded.sha256Hash
+      // Sign EIP-712 DeliveryConfirmation with Beneficiary wallet
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+      const disbursedAmt =
+        milestone.disbursedAmount > 0n ? milestone.disbursedAmount : milestone.amount;
+      const beneficiarySignature = await signer.signTypedData(
+        getEip712Domain(chainId, contractAddress),
+        DELIVERY_EIP712_TYPES,
+        {
+          campaignId: BigInt(campaignId),
+          milestoneId: BigInt(milestone.id),
+          vendor: milestone.vendor,
+          beneficiary: milestone.beneficiary,
+          disbursedAmount: disbursedAmt,
+          deliveryProofHash: uploaded.sha256Hash,
+          deadline,
+        }
       );
-      await tx.wait();
-      setNotice({
-        type: "success",
-        text: `Delivery & Impact Report anchored on-chain for Milestone #${milestoneId + 1}!`,
-      });
+
+      if (gasless) {
+        const relayed = await relayMetaTx(chainId, "confirmReceipt", {
+          campaignId,
+          milestoneId: milestone.id,
+          deliveryProofCID: uploaded.cid,
+          deliveryProofHash: uploaded.sha256Hash,
+          sigDeadline: deadline.toString(),
+          beneficiarySignature,
+        });
+        setNotice({
+          type: "success",
+          text: `Gasless Delivery Confirmation relayed by Paymaster (${shortAddress(relayed.relayedBy, 4)}) — 0 ETH gas paid!`,
+        });
+      } else {
+        const tx = await writeContract!.confirmReceipt(
+          campaignId,
+          milestone.id,
+          uploaded.cid,
+          uploaded.sha256Hash,
+          deadline,
+          beneficiarySignature
+        );
+        await tx.wait();
+        setNotice({
+          type: "success",
+          text: `Delivery & Impact Report signed (EIP-712) and anchored on-chain for Milestone #${milestone.id + 1}!`,
+        });
+      }
       setActiveKey(null);
       setAttachmentFile(null);
       triggerRefresh();
@@ -389,7 +584,6 @@ export const RecipientPortalPage: React.FC = () => {
             >
               <option value={EntityType.Beneficiary}>Beneficiary (Confirms Delivery)</option>
               <option value={EntityType.Vendor}>Vendor (Receives Supply Payouts)</option>
-              <option value={EntityType.Both}>Both (Direct Aid Organization)</option>
             </select>
             <select
               value={appCategory}
@@ -454,9 +648,23 @@ export const RecipientPortalPage: React.FC = () => {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Vendor Payouts Received</div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
-            {formatEth(stats.vendorPaidWei)}{" "}
-            <span className="text-sm font-medium text-slate-400">ETH</span>
+            {stats.vendorPaidEth > 0n || stats.vendorPaidUsdc === 0n ? (
+              <>
+                {formatEth(stats.vendorPaidEth)}{" "}
+                <span className="text-sm font-medium text-slate-400">ETH</span>
+              </>
+            ) : (
+              <>
+                {fmtUsdc(stats.vendorPaidUsdc)}{" "}
+                <span className="text-sm font-medium text-sky-500">USDC</span>
+              </>
+            )}
           </div>
+          {stats.vendorPaidEth > 0n && stats.vendorPaidUsdc > 0n && (
+            <div className="mt-0.5 text-xs font-bold text-sky-700">
+              + {fmtUsdc(stats.vendorPaidUsdc)} USDC
+            </div>
+          )}
         </div>
       </div>
 
@@ -483,8 +691,9 @@ export const RecipientPortalPage: React.FC = () => {
                     </h3>
                     <p className="text-xs text-slate-600 mt-0.5">
                       Organizer: <strong>{campaign.organizerName}</strong> &bull; Designated
-                      Vendor: <strong>{milestone.vendorName}</strong> ({formatEth(milestone.amount)}{" "}
-                      ETH)
+                      Vendor: <strong>{milestone.vendorName}</strong> (
+                      {formatAsset(milestone.amount, campaign.token)}{" "}
+                      {getAssetSymbol(campaign.token)})
                     </p>
                   </div>
                 </div>
@@ -500,6 +709,13 @@ export const RecipientPortalPage: React.FC = () => {
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" /> Accept Assignment
+                  </button>
+                  <button
+                    disabled={busy || !signer}
+                    onClick={() => handleGaslessAccept(campaign.id, milestone.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" /> Gasless Accept (0 ETH)
                   </button>
                   <input
                     type="text"
@@ -527,6 +743,85 @@ export const RecipientPortalPage: React.FC = () => {
               </div>
             );
           })}
+        </section>
+      )}
+
+      {/* P3: Closed-Loop ERC-1155 Last-Mile Aid Vouchers (WFP Building Blocks Model) */}
+      {voucherPrograms.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Last-Mile Aid Vouchers (Soulbound ERC-1155)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Non-transferable humanitarian vouchers redeemable ONLY at Registry-whitelisted Vendors — supports 0-ETH gasless EIP-712 redemption.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {voucherPrograms.map((vp) => {
+              const sym = getAssetSymbol(vp.token);
+              const myBal = vp.myBalance ?? 0;
+              return (
+                <div
+                  key={vp.id}
+                  className="rounded-2xl border border-sky-200 bg-white p-5 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                        ERC-1155 Program #{vp.id} &bull; {vp.category}
+                      </span>
+                      <h3 className="mt-1 text-sm font-bold text-slate-900">{vp.title}</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Value: <strong>{formatAsset(vp.unitValue, vp.token)} {sym}</strong> / voucher
+                        &bull; Redeemed: {vp.redeemedCount}/{vp.issuedCount} (cap {vp.maxSupply})
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11px] text-slate-500">Your Vouchers</div>
+                      <div className="text-xl font-bold text-sky-700">{myBal}</div>
+                    </div>
+                  </div>
+
+                  {myBal > 0 && whitelistedVendors.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      <select
+                        value={redeemVendorMap[vp.id] || ""}
+                        onChange={(e) =>
+                          setRedeemVendorMap({ ...redeemVendorMap, [vp.id]: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
+                      >
+                        {whitelistedVendors.map((v) => (
+                          <option key={v.wallet} value={v.wallet}>
+                            Redeem at: {v.orgName} ({shortAddress(v.wallet, 4)})
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          disabled={busy}
+                          onClick={() => handleRedeemVoucher(vp, false)}
+                          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          Redeem 1 Voucher
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => handleRedeemVoucher(vp, true)}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          Gasless Redeem (0 ETH)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 
@@ -589,7 +884,7 @@ export const RecipientPortalPage: React.FC = () => {
 
                   <div className="text-right">
                     <div className="text-lg font-bold text-slate-900">
-                      {formatEth(shownAmount)} ETH
+                      {formatAsset(shownAmount, campaign.token)} {getAssetSymbol(campaign.token)}
                     </div>
                     <span
                       className={`mt-1 inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
@@ -599,107 +894,134 @@ export const RecipientPortalPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Beneficiary Structured Delivery & Impact Report Form */}
-                {asBeneficiary && milestone.status === MilestoneStatus.Disbursed && (
-                  <div className="border-t border-slate-100 pt-3 space-y-3">
-                    {milestone.deliveryDeadline > 0 && (
-                      <div
-                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
-                          isOverdue
-                            ? "border-rose-300 bg-rose-50 text-rose-800 font-semibold"
-                            : "border-sky-200 bg-sky-50 text-sky-900"
-                        }`}
-                      >
-                        {isOverdue ? (
+                {/* Beneficiary Structured Delivery & Impact Report Form (EIP-712 Signed!) */}
+                {asBeneficiary &&
+                  (milestone.status === MilestoneStatus.Disbursed ||
+                    milestone.status === MilestoneStatus.Disputed) && (
+                    <div className="border-t border-slate-100 pt-3 space-y-3">
+                      {milestone.flagged ? (
+                        <div className="flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 font-semibold">
                           <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
-                        ) : (
-                          <Clock className="h-4 w-4 shrink-0 text-sky-600" />
-                        )}
-                        <span>
-                          Delivery confirmation due by {formatDateTime(milestone.deliveryDeadline)}{" "}
-                          ({formatTimeRemaining(milestone.deliveryDeadline)})
-                        </span>
-                      </div>
-                    )}
+                          <span>
+                            Delivery confirmation is paused while donor dispute flag is under
+                            Invoice Verifier review ({milestone.flagReason}).
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          {milestone.deliveryDeadline > 0 && (
+                            <div
+                              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
+                                isOverdue
+                                  ? "border-rose-300 bg-rose-50 text-rose-800 font-semibold"
+                                  : "border-sky-200 bg-sky-50 text-sky-900"
+                              }`}
+                            >
+                              {isOverdue ? (
+                                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+                              ) : (
+                                <Clock className="h-4 w-4 shrink-0 text-sky-600" />
+                              )}
+                              <span>
+                                Delivery confirmation due by{" "}
+                                {formatDateTime(milestone.deliveryDeadline)} (
+                                {formatTimeRemaining(milestone.deliveryDeadline)})
+                              </span>
+                            </div>
+                          )}
 
-                    {activeKey === key ? (
-                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
-                        <div className="text-xs font-bold text-emerald-900">
-                          Submit Structured Delivery &amp; Impact Report
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <input
-                            type="text"
-                            placeholder="Handover Location"
-                            value={deliveryLocation}
-                            onChange={(e) => setDeliveryLocation(e.target.value)}
-                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                          />
-                          <input
-                            type="number"
-                            min="1"
-                            placeholder="Beneficiaries Reached"
-                            value={beneficiariesReached}
-                            onChange={(e) => setBeneficiariesReached(e.target.value)}
-                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Unit (e.g., students, families)"
-                            value={unitLabel}
-                            onChange={(e) => setUnitLabel(e.target.value)}
-                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                          />
-                        </div>
-                        <textarea
-                          rows={2}
-                          placeholder="Items verified (one per line, e.g., 40/40 desks installed)"
-                          value={itemsConfirmedText}
-                          onChange={(e) => setItemsConfirmedText(e.target.value)}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Handover notes..."
-                          value={deliveryNotes}
-                          onChange={(e) => setDeliveryNotes(e.target.value)}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                        />
-                        <input
-                          type="file"
-                          onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)}
-                          className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-3 py-1.5 file:text-xs file:font-semibold file:text-white"
-                        />
-                        <div className="flex gap-2">
-                          <button
-                            disabled={busy}
-                            onClick={() => handleConfirmDelivery(campaign.id, milestone.id)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            {busy ? "Anchoring Report..." : "Sign Delivery & Impact Report"}
-                          </button>
-                          <button
-                            onClick={() => setActiveKey(null)}
-                            className="rounded-lg px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-200 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => {
-                          setActiveKey(key);
-                          setAttachmentFile(null);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                      >
-                        <Upload className="h-3.5 w-3.5" /> Confirm Delivery &amp; Submit Impact Report
-                      </button>
-                    )}
-                  </div>
-                )}
+                          {activeKey === key ? (
+                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+                              <div className="text-xs font-bold text-emerald-900">
+                                Submit EIP-712 Signed Delivery &amp; Impact Report
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <input
+                                  type="text"
+                                  placeholder="Handover Location"
+                                  value={deliveryLocation}
+                                  onChange={(e) => setDeliveryLocation(e.target.value)}
+                                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                                />
+                                <input
+                                  type="number"
+                                  min="1"
+                                  placeholder="Beneficiaries Reached"
+                                  value={beneficiariesReached}
+                                  onChange={(e) => setBeneficiariesReached(e.target.value)}
+                                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Unit (e.g., students, families)"
+                                  value={unitLabel}
+                                  onChange={(e) => setUnitLabel(e.target.value)}
+                                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                                />
+                              </div>
+                              <textarea
+                                rows={2}
+                                placeholder="Items verified (one per line, e.g., 40/40 desks installed)"
+                                value={itemsConfirmedText}
+                                onChange={(e) => setItemsConfirmedText(e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Handover notes..."
+                                value={deliveryNotes}
+                                onChange={(e) => setDeliveryNotes(e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                              />
+                              <input
+                                type="file"
+                                onChange={(e) =>
+                                  setAttachmentFile(e.target.files?.[0] || null)
+                                }
+                                className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-3 py-1.5 file:text-xs file:font-semibold file:text-white"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  disabled={busy}
+                                  onClick={() => handleConfirmDelivery(campaign.id, milestone, false)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  {busy
+                                    ? "Signing & Anchoring..."
+                                    : "Sign EIP-712 Delivery & Impact Report"}
+                                </button>
+                                <button
+                                  disabled={busy}
+                                  onClick={() => handleConfirmDelivery(campaign.id, milestone, true)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <ShieldCheck className="h-3.5 w-3.5" /> Gasless Confirm (0 ETH)
+                                </button>
+                                <button
+                                  onClick={() => setActiveKey(null)}
+                                  className="rounded-lg px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-200 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setActiveKey(key);
+                                setAttachmentFile(null);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <Upload className="h-3.5 w-3.5" /> Confirm Delivery (EIP-712) &amp;
+                              Submit Impact Report
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
 
                 {milestone.status === MilestoneStatus.Confirmed && (
                   <div className="space-y-2.5">

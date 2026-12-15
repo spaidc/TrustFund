@@ -3,9 +3,11 @@ import { Link } from "react-router-dom";
 import {
   ArrowRight,
   Bell,
+  Check,
   CheckCircle2,
   Compass,
   RotateCcw,
+  User,
   Vote,
   Wallet,
 } from "lucide-react";
@@ -24,7 +26,13 @@ import {
   MilestoneStatus,
   getCampaignStatusLabel,
 } from "../types/charity";
-import { formatEth } from "../utils/format";
+import {
+  formatAsset,
+  formatEth,
+  getAssetSymbol,
+  isTokenCampaign,
+  shortAddress,
+} from "../utils/format";
 import { computeDonorAccountPosition } from "../utils/accounting";
 import { SegmentedProgressBar } from "../components/SegmentedProgressBar";
 import { DonationPassportCard } from "../components/DonationPassportCard";
@@ -40,12 +48,45 @@ interface SupportedCampaignEntry {
 }
 
 export const MyDonationsPage: React.FC = () => {
-  const { account, readContract, isConnected, connectWallet, refreshTick } = useWeb3();
+  const {
+    account,
+    readContract,
+    isConnected,
+    connectWallet,
+    refreshTick,
+    myUsername,
+    getDisplayName,
+    updateMyUsername,
+  } = useWeb3();
 
   const [tab, setTab] = useState<"campaigns" | "receipts">("campaigns");
   const [supported, setSupported] = useState<SupportedCampaignEntry[]>([]);
   const [myDonations, setMyDonations] = useState<DonationData[]>([]);
   const [loading, setLoading] = useState(true);
+  const [nameInput, setNameInput] = useState<string>(myUsername || "");
+  const [savingName, setSavingName] = useState<boolean>(false);
+  const [nameSaved, setNameSaved] = useState<boolean>(false);
+  const [nameError, setNameError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNameInput(myUsername || "");
+  }, [myUsername, account]);
+
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingName(true);
+    setNameError(null);
+    setNameSaved(false);
+    try {
+      await updateMyUsername(nameInput);
+      setNameSaved(true);
+      setTimeout(() => setNameSaved(false), 2500);
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : "Failed to save display name");
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -138,29 +179,52 @@ export const MyDonationsPage: React.FC = () => {
     };
   }, [readContract, account, refreshTick]);
 
-  // B1 Fix: Accurate personal position using per-wallet `claimedRefund`
+  // B1 Fix: Accurate personal position using per-wallet `claimedRefund`, separated by ETH vs USDC
   const personalStats = useMemo(() => {
-    let totalDonated = 0n;
-    let myDelivered = 0n;
-    let myInEscrow = 0n;
-    let myRefunded = 0n;
+    let ethDonated = 0n;
+    let ethDelivered = 0n;
+    let ethInEscrow = 0n;
+    let ethRefunded = 0n;
+    let usdcDonated = 0n;
+    let usdcDelivered = 0n;
+    let usdcInEscrow = 0n;
+    let usdcRefunded = 0n;
     let actionCount = 0;
 
     for (const item of supported) {
-      totalDonated += item.myContribution;
       const pos = computeDonorAccountPosition(
         item.campaign,
         item.myContribution,
         item.claimedRefund
       );
-      myDelivered += pos.disbursed;
-      myInEscrow += pos.escrow;
-      myRefunded += pos.refunded;
+      if (isTokenCampaign(item.campaign.token)) {
+        usdcDonated += item.myContribution;
+        usdcDelivered += pos.disbursed;
+        usdcInEscrow += pos.escrow;
+        usdcRefunded += pos.refunded;
+      } else {
+        ethDonated += item.myContribution;
+        ethDelivered += pos.disbursed;
+        ethInEscrow += pos.escrow;
+        ethRefunded += pos.refunded;
+      }
       actionCount += item.pendingVotes.length + (item.myRefundable > 0n ? 1 : 0);
     }
 
-    return { totalDonated, myDelivered, myInEscrow, myRefunded, actionCount };
+    return {
+      ethDonated,
+      ethDelivered,
+      ethInEscrow,
+      ethRefunded,
+      usdcDonated,
+      usdcDelivered,
+      usdcInEscrow,
+      usdcRefunded,
+      actionCount,
+    };
   }, [supported]);
+
+  const formatUsdc = (v: bigint) => formatAsset(v, "0x0000000000000000000000000000000000000001");
 
   const campaignMap = useMemo(() => {
     const map: Record<
@@ -215,16 +279,88 @@ export const MyDonationsPage: React.FC = () => {
         </Link>
       </div>
 
+      {/* Donor Profile Display Name Card */}
+      <form
+        onSubmit={handleSaveName}
+        className="rounded-2xl border border-slate-200/80 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2 text-emerald-700 shrink-0">
+            <User className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-slate-900">
+              Donor Display Name / Nickname
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Shown alongside your wallet address{" "}
+              <span className="font-mono text-slate-700">{shortAddress(account || "", 6)}</span>{" "}
+              on campaign supporter lists &amp; donation passports.
+            </div>
+            {nameError && <div className="text-[11px] text-rose-600 mt-1">{nameError}</div>}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <input
+            type="text"
+            maxLength={40}
+            value={nameInput}
+            onChange={(e) => setNameInput(e.target.value)}
+            placeholder="Set your display name..."
+            className="w-52 rounded-xl border border-slate-200 px-3 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={savingName}
+            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+          >
+            {savingName ? (
+              "Saving..."
+            ) : nameSaved ? (
+              <>
+                <Check className="h-3.5 w-3.5" /> Saved
+              </>
+            ) : (
+              "Save Name"
+            )}
+          </button>
+        </div>
+      </form>
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">My Total Donated</div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
-            {formatEth(personalStats.totalDonated)}{" "}
-            <span className="text-sm font-medium text-slate-400">ETH</span>
+            {personalStats.ethDonated > 0n || personalStats.usdcDonated === 0n ? (
+              <>
+                {formatEth(personalStats.ethDonated)}{" "}
+                <span className="text-sm font-medium text-slate-400">ETH</span>
+              </>
+            ) : (
+              <>
+                {formatUsdc(personalStats.usdcDonated)}{" "}
+                <span className="text-sm font-medium text-sky-500">USDC</span>
+              </>
+            )}
           </div>
+          {personalStats.ethDonated > 0n && personalStats.usdcDonated > 0n && (
+            <div className="text-xs font-bold text-sky-700 mt-0.5">
+              + {formatUsdc(personalStats.usdcDonated)} USDC
+            </div>
+          )}
           <div className="mt-1 text-[11px] text-slate-400">
-            {personalStats.myRefunded > 0n
-              ? `Refunded: ${formatEth(personalStats.myRefunded)} ETH`
+            {personalStats.ethRefunded > 0n || personalStats.usdcRefunded > 0n
+              ? `Refunded: ${
+                  personalStats.ethRefunded > 0n
+                    ? `${formatEth(personalStats.ethRefunded)} ETH`
+                    : ""
+                }${
+                  personalStats.ethRefunded > 0n && personalStats.usdcRefunded > 0n ? " + " : ""
+                }${
+                  personalStats.usdcRefunded > 0n
+                    ? `${formatUsdc(personalStats.usdcRefunded)} USDC`
+                    : ""
+                }`
               : `Across ${supported.length} campaign${supported.length === 1 ? "" : "s"}`}
           </div>
         </div>
@@ -232,18 +368,46 @@ export const MyDonationsPage: React.FC = () => {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Reached Recipients</div>
           <div className="mt-2 text-2xl font-bold text-emerald-600">
-            {formatEth(personalStats.myDelivered)}{" "}
-            <span className="text-sm font-medium text-emerald-400">ETH</span>
+            {personalStats.ethDelivered > 0n || personalStats.usdcDelivered === 0n ? (
+              <>
+                {formatEth(personalStats.ethDelivered)}{" "}
+                <span className="text-sm font-medium text-emerald-400">ETH</span>
+              </>
+            ) : (
+              <>
+                {formatUsdc(personalStats.usdcDelivered)}{" "}
+                <span className="text-sm font-medium text-emerald-400">USDC</span>
+              </>
+            )}
           </div>
+          {personalStats.ethDelivered > 0n && personalStats.usdcDelivered > 0n && (
+            <div className="text-xs font-bold text-emerald-700 mt-0.5">
+              + {formatUsdc(personalStats.usdcDelivered)} USDC
+            </div>
+          )}
           <div className="mt-1 text-[11px] text-slate-400">Your share disbursed</div>
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Protected in Escrow</div>
           <div className="mt-2 text-2xl font-bold text-amber-600">
-            {formatEth(personalStats.myInEscrow)}{" "}
-            <span className="text-sm font-medium text-amber-400">ETH</span>
+            {personalStats.ethInEscrow > 0n || personalStats.usdcInEscrow === 0n ? (
+              <>
+                {formatEth(personalStats.ethInEscrow)}{" "}
+                <span className="text-sm font-medium text-amber-400">ETH</span>
+              </>
+            ) : (
+              <>
+                {formatUsdc(personalStats.usdcInEscrow)}{" "}
+                <span className="text-sm font-medium text-amber-400">USDC</span>
+              </>
+            )}
           </div>
+          {personalStats.ethInEscrow > 0n && personalStats.usdcInEscrow > 0n && (
+            <div className="text-xs font-bold text-amber-700 mt-0.5">
+              + {formatUsdc(personalStats.usdcInEscrow)} USDC
+            </div>
+          )}
           <div className="mt-1 text-[11px] text-slate-400">Awaiting milestone approval</div>
         </div>
 
@@ -280,7 +444,8 @@ export const MyDonationsPage: React.FC = () => {
                       <Vote className="h-4 w-4 text-indigo-600 shrink-0" />
                       <span>
                         <strong>{item.campaign.title}</strong> — Milestone #{ms.id + 1} (
-                        {formatEth(ms.amount)} ETH) is awaiting your vote (
+                        {formatAsset(ms.amount, item.campaign.token)}{" "}
+                        {getAssetSymbol(item.campaign.token)}) is awaiting your vote (
                         <strong>{item.votingWeightPct.toFixed(1)}% weight</strong>).
                       </span>
                     </div>
@@ -302,7 +467,8 @@ export const MyDonationsPage: React.FC = () => {
                       <span>
                         <strong>{item.campaign.title}</strong> was cancelled/expired —{" "}
                         <strong className="text-rose-700">
-                          {formatEth(item.myRefundable)} ETH
+                          {formatAsset(item.myRefundable, item.campaign.token)}{" "}
+                          {getAssetSymbol(item.campaign.token)}
                         </strong>{" "}
                         is ready to claim back.
                       </span>
@@ -391,7 +557,8 @@ export const MyDonationsPage: React.FC = () => {
                   <div className="text-right">
                     <div className="text-xs text-slate-500">Your contribution</div>
                     <div className="text-lg font-bold text-emerald-700">
-                      {formatEth(item.myContribution)} ETH
+                      {formatAsset(item.myContribution, item.campaign.token)}{" "}
+                      {getAssetSymbol(item.campaign.token)}
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {item.claimedRefund
@@ -407,6 +574,7 @@ export const MyDonationsPage: React.FC = () => {
                   disbursedAmount={item.campaign.disbursedAmount}
                   refundedAmount={item.campaign.refundedAmount}
                   milestones={item.milestones}
+                  token={item.campaign.token}
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
@@ -449,6 +617,7 @@ export const MyDonationsPage: React.FC = () => {
                 campaign={entry.campaign}
                 milestones={entry.milestones}
                 claimedRefund={entry.claimedRefund}
+                donorName={getDisplayName(donation.donor)}
               />
             );
           })}
