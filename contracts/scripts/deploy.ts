@@ -56,8 +56,8 @@ async function main() {
   let threshold: number;
   let minDelay: number;
 
-  if (chainId === 31337 && signers.length >= 12) {
-    owners = [signers[0].address, signers[9].address, signers[10].address];
+  if (chainId === 31337 && signers.length >= 10) {
+    owners = [signers[0].address, signers[9].address];
     threshold = 2;
     minDelay = 60;
   } else {
@@ -82,24 +82,19 @@ async function main() {
   await (await registry.setProtocolContract(charityAddress)).wait();
   await (await registry.setAllowedToken(usdcAddress, true, 1_000_000n)).wait();
 
-  if (chainId === 31337 && signers.length >= 12) {
-    const entityVerifier2 = signers[9];
-    const invoiceVerifier = signers[10];
-    const pauser = signers[11];
+  if (chainId === 31337 && signers.length >= 10) {
+    const coAdmin = signers[9];
 
-    await (await registry.addEntityVerifier(entityVerifier2.address)).wait();
-    await (await registry.addInvoiceVerifier(invoiceVerifier.address)).wait();
-    await (await registry.removeInvoiceVerifier(deployer.address)).wait();
-    await (await registry.addPauser(pauser.address)).wait();
-    await (await registry.removePauser(deployer.address)).wait();
+    // 2-Admin Model (Four-Eyes / Separation of Duties + 2-of-2 Multisig Timelock):
+    // - Admin 1 (#0 Platform Admin): Beneficiary KYC, Campaign/Invoice Verification, Dispute Resolution, Emergency Pause, Multisig #1
+    // - Admin 2 (#9 Compliance Co-Admin): Vendor KYC (distinct verifiedBy), Multisig #2
+    await (await registry.addEntityVerifier(coAdmin.address)).wait();
     await (await registry.transferAdmin(timelockAddress)).wait();
 
-    console.log("Configured strict role separation on local network:");
-    console.log(`  Entity Verifier #1 (#0):  ${deployer.address}`);
-    console.log(`  Entity Verifier #2 (#9):  ${entityVerifier2.address}`);
-    console.log(`  Invoice Verifier   (#10): ${invoiceVerifier.address}`);
-    console.log(`  Emergency Pauser   (#11): ${pauser.address}`);
-    console.log(`  Admin (2/3 Multisig+TL):  ${timelockAddress} (delay=${minDelay}s)`);
+    console.log("Configured 2-Admin role separation on local network:");
+    console.log(`  Platform Admin      (#0): ${deployer.address} (Beneficiary KYC, Invoice Verifier, Pauser, Multisig #1)`);
+    console.log(`  Compliance Co-Admin (#9): ${coAdmin.address} (Vendor KYC, Multisig #2)`);
+    console.log(`  Admin (2/2 Multisig+TL):  ${timelockAddress} (delay=${minDelay}s)`);
   }
 
   console.log(`RecipientRegistry  deployed at: ${registryAddress}`);

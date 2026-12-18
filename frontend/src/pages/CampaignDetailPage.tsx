@@ -70,6 +70,7 @@ import {
 } from "../components/CampaignCharts";
 import { FundFlowVisualizer } from "../components/FundFlowVisualizer";
 import { TamperCheckerModal } from "../components/TamperCheckerModal";
+import { ConfirmActionModal, ConfirmDialogConfig } from "../components/ConfirmActionModal";
 import { AuditLogTable } from "../components/AuditLogTable";
 import {
   DeliveryImpactCard,
@@ -155,6 +156,7 @@ export const CampaignDetailPage: React.FC = () => {
     storedCID: string;
     storedHash: string;
   } | null>(null);
+  const [confirmConfig, setConfirmConfig] = useState<ConfirmDialogConfig | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -250,8 +252,7 @@ export const CampaignDetailPage: React.FC = () => {
     }
   };
 
-  const handleDonate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeDonate = async () => {
     if (!writeContract || !bundle) return;
 
     // If donor typed a display name / nickname inline, save it first (non-blocking if user declines sign)
@@ -299,6 +300,31 @@ export const CampaignDetailPage: React.FC = () => {
       })
     );
     setDonateMessage("");
+  };
+
+  const handleDonate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!writeContract || !bundle) return;
+    const isUsdc = isTokenCampaign(bundle.campaign.token);
+    const sym = getAssetSymbol(bundle.campaign.token);
+    const displayAs = donorNicknameInput.trim() || myUsername || "Anonymous Donor";
+    setConfirmConfig({
+      title: `Confirm ${sym} Donation`,
+      description: isUsdc
+        ? "This will approve USDC allowance (if needed) and deposit your contribution into the campaign's smart-contract escrow."
+        : "Your ETH contribution will be locked in the campaign's smart-contract escrow and only released when milestones are approved.",
+      tone: "emerald",
+      confirmLabel: `Confirm & Donate ${donateEth || "0"} ${sym}`,
+      details: [
+        { label: "Campaign", value: `#${campaignId} · ${bundle.campaign.title}` },
+        { label: "Amount", value: `${donateEth || "0"} ${sym}` },
+        { label: "Donor Identity", value: `${displayAs} (${shortAddress(account || "", 4)})` },
+        ...(donateMessage.trim()
+          ? [{ label: "Support Note", value: donateMessage.trim() }]
+          : []),
+      ],
+      onConfirm: executeDonate,
+    });
   };
 
   const buildAndUploadInvoiceProof = async (ms: MilestoneData) => {
@@ -774,9 +800,21 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy || !writeContract}
                         onClick={() =>
-                          runTx("Extend Fundraising Deadline (+14d)", () =>
-                            writeContract!.extendDeadline(campaignId, 14 * 24 * 60 * 60)
-                          )
+                          setConfirmConfig({
+                            title: "Extend Fundraising Deadline",
+                            description:
+                              "This adds 14 days to the campaign's fundraising deadline on-chain (one-time extension).",
+                            tone: "indigo",
+                            confirmLabel: "Extend +14 Days",
+                            details: [
+                              { label: "Campaign", value: `#${campaign.id} · ${campaign.title}` },
+                              { label: "Current Deadline", value: formatDateTime(campaign.deadline) },
+                            ],
+                            onConfirm: () =>
+                              runTx("Extend Fundraising Deadline (+14d)", () =>
+                                writeContract!.extendDeadline(campaignId, 14 * 24 * 60 * 60)
+                              ),
+                          })
                         }
                         className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
                       >
@@ -855,7 +893,21 @@ export const CampaignDetailPage: React.FC = () => {
                   )}
                 </div>
                 <button
-                  onClick={() => runTx("Refund", () => writeContract!.claimRefund(campaignId))}
+                  onClick={() =>
+                    setConfirmConfig({
+                      title: "Confirm Escrow Refund Claim",
+                      description: `Withdraw your proportional ${assetSymbol} share directly from the campaign escrow to your wallet.`,
+                      tone: "emerald",
+                      confirmLabel: `Claim ${fmtAmt(myRefundable)} ${assetSymbol}`,
+                      details: [
+                        { label: "Campaign", value: `#${campaign.id} · ${campaign.title}` },
+                        { label: "Refundable Amount", value: `${fmtAmt(myRefundable)} ${assetSymbol}` },
+                        { label: "Recipient Wallet", value: shortAddress(account || "", 6) },
+                      ],
+                      onConfirm: () =>
+                        runTx("Refund", () => writeContract!.claimRefund(campaignId)),
+                    })
+                  }
                   disabled={txBusy || !writeContract}
                   className="w-full rounded-xl bg-rose-600 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
                 >
@@ -883,7 +935,17 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         type="button"
                         disabled={txBusy}
-                        onClick={() => runTx("Mint 1,000 Test USDC", () => writeUsdc.faucet())}
+                        onClick={() =>
+                          setConfirmConfig({
+                            title: "Mint Test USDC (Faucet)",
+                            description:
+                              "Mint 1,000 MockUSDC test tokens to your connected wallet for local testing.",
+                            tone: "indigo",
+                            confirmLabel: "Mint 1,000 USDC",
+                            details: [{ label: "Recipient", value: shortAddress(account || "", 6) }],
+                            onConfirm: () => runTx("Mint 1,000 Test USDC", () => writeUsdc.faucet()),
+                          })
+                        }
                         className="rounded bg-sky-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-sky-700 cursor-pointer"
                       >
                         +1,000 Test USDC
@@ -1029,9 +1091,24 @@ export const CampaignDetailPage: React.FC = () => {
                         <button
                           disabled={txBusy || !writeContract || myEligibleCancelWeight === 0n}
                           onClick={() =>
-                            runTx("Donor Cancel Vote", () =>
-                              writeContract!.voteToCancel(campaignId)
-                            )
+                            setConfirmConfig({
+                              title: "Vote to Cancel Campaign?",
+                              description:
+                                "Once cancel votes reach 66% quorum, the campaign is cancelled and all unreleased escrow funds become refundable to donors.",
+                              tone: "rose",
+                              confirmLabel: "Confirm Cancel Vote",
+                              details: [
+                                { label: "Campaign", value: `#${campaign.id} · ${campaign.title}` },
+                                {
+                                  label: "Your Eligible Weight",
+                                  value: `${fmtAmt(myEligibleCancelWeight)} ${assetSymbol}`,
+                                },
+                              ],
+                              onConfirm: () =>
+                                runTx("Donor Cancel Vote", () =>
+                                  writeContract!.voteToCancel(campaignId)
+                                ),
+                            })
                           }
                           className="rounded-lg border border-rose-200 bg-white px-2 py-1 font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-45 cursor-pointer"
                         >
@@ -1346,9 +1423,28 @@ export const CampaignDetailPage: React.FC = () => {
                         <button
                           disabled={txBusy}
                           onClick={() =>
-                            runTx(`Approve Milestone #${ms.id + 1}`, () =>
-                              writeContract!.voteMilestone(campaignId, ms.id, true)
-                            )
+                            setConfirmConfig({
+                              title: `Approve Milestone #${ms.id + 1}?`,
+                              description:
+                                "Your snapshot voting weight will be recorded in favor of releasing this milestone's funds to the verified Vendor.",
+                              tone: "emerald",
+                              confirmLabel: "Confirm Approve Vote",
+                              details: [
+                                { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                                {
+                                  label: "Payout Cap",
+                                  value: `${fmtAmt(expectedPayout)} ${assetSymbol} → ${ms.vendorName}`,
+                                },
+                                {
+                                  label: "Your Snapshot Weight",
+                                  value: `${fmtAmt(mySnapWeight)} ${assetSymbol}`,
+                                },
+                              ],
+                              onConfirm: () =>
+                                runTx(`Approve Milestone #${ms.id + 1}`, () =>
+                                  writeContract!.voteMilestone(campaignId, ms.id, true)
+                                ),
+                            })
                           }
                           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                         >
@@ -1357,9 +1453,24 @@ export const CampaignDetailPage: React.FC = () => {
                         <button
                           disabled={txBusy}
                           onClick={() =>
-                            runTx(`Reject Milestone #${ms.id + 1}`, () =>
-                              writeContract!.voteMilestone(campaignId, ms.id, false)
-                            )
+                            setConfirmConfig({
+                              title: `Reject (Veto) Milestone #${ms.id + 1}?`,
+                              description:
+                                "Your snapshot voting weight will be recorded against this payout. Reaching ≥25% rejection blocks optimistic release.",
+                              tone: "rose",
+                              confirmLabel: "Confirm Reject Vote",
+                              details: [
+                                { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                                {
+                                  label: "Your Snapshot Weight",
+                                  value: `${fmtAmt(mySnapWeight)} ${assetSymbol}`,
+                                },
+                              ],
+                              onConfirm: () =>
+                                runTx(`Reject Milestone #${ms.id + 1}`, () =>
+                                  writeContract!.voteMilestone(campaignId, ms.id, false)
+                                ),
+                            })
                           }
                           className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                         >
@@ -1384,9 +1495,21 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy}
                         onClick={() =>
-                          runTx(`Verifier Endorse Milestone #${ms.id + 1}`, () =>
-                            writeContract!.verifierEndorseMilestone(campaignId, ms.id)
-                          )
+                          setConfirmConfig({
+                            title: `Endorse Milestone #${ms.id + 1} Invoice?`,
+                            description:
+                              "Verifier endorsement adds a capped +20% weight toward optimistic pass (requires ≥20% donor turnout).",
+                            tone: "indigo",
+                            confirmLabel: "Confirm Endorsement",
+                            details: [
+                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Vendor", value: ms.vendorName },
+                            ],
+                            onConfirm: () =>
+                              runTx(`Verifier Endorse Milestone #${ms.id + 1}`, () =>
+                                writeContract!.verifierEndorseMilestone(campaignId, ms.id)
+                              ),
+                          })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-semibold text-purple-800 hover:bg-purple-100 cursor-pointer"
                       >
@@ -1398,9 +1521,18 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy}
                         onClick={() =>
-                          runTx(`Finalize Vote #${ms.id + 1}`, () =>
-                            writeContract!.finalizeMilestoneVote(campaignId, ms.id)
-                          )
+                          setConfirmConfig({
+                            title: `Finalize Voting Window #${ms.id + 1}?`,
+                            description:
+                              "Settles the 7-day voting outcome on-chain based on donor turnout, approval/rejection thresholds, and endorsement.",
+                            tone: "amber",
+                            confirmLabel: "Finalize Vote",
+                            details: [{ label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` }],
+                            onConfirm: () =>
+                              runTx(`Finalize Vote #${ms.id + 1}`, () =>
+                                writeContract!.finalizeMilestoneVote(campaignId, ms.id)
+                              ),
+                          })
                         }
                         className="rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer"
                       >
@@ -1412,9 +1544,25 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy}
                         onClick={() =>
-                          runTx(`Pay Vendor ${ms.vendorName}`, () =>
-                            writeContract!.releaseMilestoneFunds(campaignId, ms.id)
-                          )
+                          setConfirmConfig({
+                            title: `Disburse ${fmtAmt(expectedPayout)} ${assetSymbol} to Vendor?`,
+                            description:
+                              "Funds will be transferred directly from smart-contract escrow to the verified Vendor wallet.",
+                            tone: "indigo",
+                            confirmLabel: `Pay ${fmtAmt(expectedPayout)} ${assetSymbol}`,
+                            details: [
+                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Amount", value: `${fmtAmt(expectedPayout)} ${assetSymbol}` },
+                              {
+                                label: "Verified Vendor",
+                                value: `${ms.vendorName} (${shortAddress(ms.vendor, 6)})`,
+                              },
+                            ],
+                            onConfirm: () =>
+                              runTx(`Pay Vendor ${ms.vendorName}`, () =>
+                                writeContract!.releaseMilestoneFunds(campaignId, ms.id)
+                              ),
+                          })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 cursor-pointer"
                       >
@@ -1427,9 +1575,21 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy}
                         onClick={() =>
-                          runTx(`Flag Overdue Delivery`, () =>
-                            writeContract!.flagOverdueDelivery(campaignId, ms.id)
-                          )
+                          setConfirmConfig({
+                            title: `Flag Overdue Delivery (#${ms.id + 1})?`,
+                            description:
+                              "Marks this milestone as Disputed because the delivery deadline elapsed without Beneficiary confirmation.",
+                            tone: "rose",
+                            confirmLabel: "Flag Overdue",
+                            details: [
+                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Delivery Deadline", value: formatDateTime(ms.deliveryDeadline) },
+                            ],
+                            onConfirm: () =>
+                              runTx(`Flag Overdue Delivery`, () =>
+                                writeContract!.flagOverdueDelivery(campaignId, ms.id)
+                              ),
+                          })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
                       >
@@ -1441,9 +1601,18 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy}
                         onClick={() =>
-                          runTx(`Finalize Overdue Milestone (Unconfirmed)`, () =>
-                            writeContract!.finalizeOverdueMilestone(campaignId, ms.id)
-                          )
+                          setConfirmConfig({
+                            title: "Mark Unconfirmed & Unlock Refunds?",
+                            description:
+                              "After the 7-day grace period, this fails the campaign and unlocks proportional refunds of remaining escrow to donors.",
+                            tone: "rose",
+                            confirmLabel: "Confirm & Unlock Refunds",
+                            details: [{ label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` }],
+                            onConfirm: () =>
+                              runTx(`Finalize Overdue Milestone (Unconfirmed)`, () =>
+                                writeContract!.finalizeOverdueMilestone(campaignId, ms.id)
+                              ),
+                          })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
                       >
@@ -1497,14 +1666,27 @@ export const CampaignDetailPage: React.FC = () => {
                       <button
                         disabled={txBusy || !flagReasonInput.trim()}
                         onClick={() =>
-                          runTx("Flag Milestone Dispute (0.01 ETH bond)", () =>
-                            writeContract!.flagMilestone(
-                              campaignId,
-                              ms.id,
-                              flagReasonInput.trim(),
-                              { value: ethers.parseEther("0.01") }
-                            )
-                          ).then(() => setFlaggingMsId(null))
+                          setConfirmConfig({
+                            title: `Submit Dispute Flag (#${ms.id + 1})?`,
+                            description:
+                              "Requires a 0.01 ETH anti-spam bond (refunded if upheld, forfeited if dismissed) and pauses release/confirmation until resolved.",
+                            tone: "amber",
+                            confirmLabel: "Submit Flag (0.01 ETH)",
+                            details: [
+                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Reason", value: flagReasonInput.trim() },
+                              { label: "Bond", value: "0.01 ETH" },
+                            ],
+                            onConfirm: () =>
+                              runTx("Flag Milestone Dispute (0.01 ETH bond)", () =>
+                                writeContract!.flagMilestone(
+                                  campaignId,
+                                  ms.id,
+                                  flagReasonInput.trim(),
+                                  { value: ethers.parseEther("0.01") }
+                                )
+                              ).then(() => setFlaggingMsId(null)),
+                          })
                         }
                         className="rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
                       >
@@ -1674,7 +1856,22 @@ export const CampaignDetailPage: React.FC = () => {
                     <div className="flex gap-2">
                       <button
                         disabled={txBusy || !requestedEth || !vendorSigInput.trim()}
-                        onClick={() => handleRequestRelease(ms)}
+                        onClick={() =>
+                          setConfirmConfig({
+                            title: `Submit Milestone #${ms.id + 1} Invoice for Voting?`,
+                            description:
+                              "Anchors the itemized invoice JSON hash on-chain, verifies the Vendor EIP-712 signature, and opens a 7-day donor vote.",
+                            tone: "indigo",
+                            confirmLabel: `Request ${requestedEth} ${assetSymbol}`,
+                            details: [
+                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Requested Amount", value: `${requestedEth} ${assetSymbol}` },
+                              { label: "Invoice #", value: invoiceNumber.trim() || `INV-C${campaignId}-M${ms.id + 1}` },
+                              { label: "Vendor", value: ms.vendorName },
+                            ],
+                            onConfirm: () => handleRequestRelease(ms),
+                          })
+                        }
                         className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                       >
                         {txBusy
@@ -1759,6 +1956,12 @@ export const CampaignDetailPage: React.FC = () => {
           readContract={readContract}
         />
       )}
+
+      <ConfirmActionModal
+        config={confirmConfig}
+        busy={txBusy}
+        onClose={() => setConfirmConfig(null)}
+      />
     </div>
   );
 };

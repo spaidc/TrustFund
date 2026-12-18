@@ -13,13 +13,13 @@ Trong từ thiện truyền thống, nhà hảo tâm thường không biết ti�
 1. **Tiền không nằm trong ví cá nhân của Organizer:** Toàn bộ tiền quyên góp (ETH hoặc USDC) bị khóa trong Smart Contract Escrow và chỉ được giải ngân theo từng giai đoạn (**Milestone**).
 2. **Tách biệt người nhận tiền & người xác nhận nhận hàng (3-Party Separation):** Tiền được contract chuyển trực tiếp sang **Vendor** (nhà cung cấp vật tư/thi công đã qua KYC), còn **Beneficiary** độc lập (Hội Chữ thập đỏ, Ban giám hiệu...) là bên chấp thuận tham gia trước khi chiến dịch mở và ký xác nhận đã nhận đủ hàng (EIP-712).
 3. **Donor nắm quyền kiểm soát (Snapshot Governance):** Nhà hảo tâm bỏ phiếu duyệt/từ chối giải ngân theo tỷ lệ đóng góp (khóa snapshot tại mốc 100% mục tiêu để chống pha loãng phiếu, áp trần chống cá voi 35% khi có ≥ 4 donor), có thể tố cáo gian lận (**Flag**) hoặc tự rút hoàn tiền (**Refund**) nếu chiến dịch bị hủy/hết hạn/còn dư.
-4. **Bằng chứng không thể làm giả & phân quyền quản trị:** Mọi đề xuất, báo cáo thẩm định, hóa đơn chi tiết và biên bản bàn giao đều lưu hash **SHA-256** on-chain (kiểm chứng trực tiếp qua **Tamper Checker**). Quyền Admin được tách riêng thành **Entity Verifier**, **Invoice Verifier**, **Emergency Pauser** và **Multisig 2-of-3 + Timelock**.
+4. **Bằng chứng không thể làm giả & quản trị 2-Admin (Four-Eyes + Multisig):** Mọi đề xuất, báo cáo thẩm định, hóa đơn chi tiết và biên bản bàn giao đều lưu hash **SHA-256** on-chain (kiểm chứng trực tiếp qua **Tamper Checker**). Quyền quản trị được thiết kế theo mô hình **2 Admin độc lập** (**Platform Admin `#0`** và **Compliance Co-Admin `#9`**) kết hợp **Multisig 2-of-2 + Timelock** để chống thông đồng và chống Single-Point-of-Failure.
 
 ### Kiến trúc & các thành phần chính
 - **Smart Contracts (`contracts/contracts/`):**
   - `TrustFund.sol` + `TrustFundLib.sol`: Lõi escrow ETH/USDC, milestone voting, refund, dispute flag, EIP-712 invoice & delivery verification.
   - `RecipientRegistry.sol`: Sổ đăng ký KYC Vendor & Beneficiary (tách người xác thực Vendor và Beneficiary).
-  - `GovernanceMultisigTimelock.sol`: Ví đa chữ ký 2-of-3 có khóa thời gian cho các thao tác quản trị nhạy cảm.
+  - `GovernanceMultisigTimelock.sol`: Ví đa chữ ký 2-of-2 có khóa thời gian cho các thao tác quản trị nhạy cảm giữa 2 Admin.
   - `MockUSDC.sol`: Stablecoin USDC giả lập (6 decimals, có faucet `+1,000 Test USDC`).
   - `AidVoucher1155.sol`: Phiếu hỗ trợ ERC-1155 không thể chuyển nhượng (soulbound), hỗ trợ đổi hàng gasless EIP-712 tại Vendor trong danh sách trắng.
 - **Backend hỗ trợ (`server/proof-server.mjs`):**
@@ -100,10 +100,10 @@ Sau khi chạy `npm run contracts:seed:local`, hệ thống có sẵn **5 chiế
 
 | Campaign | Loại tiền | Trạng thái sau Seed | Dùng để Demo kịch bản gì? |
 | :--- | :--- | :--- | :--- |
-| **#1: Central Vietnam Flood Relief 2026** | `ETH` | **Active** (1.0 / 1.0 ETH) | **M1** đã trả Vendor `0.38 ETH` (tiết kiệm `0.02 ETH`!) và Beneficiary `#4` đã xác nhận nhận hàng → Demo **Tamper Checker** + **Funds & Flow**. **M2** (`0.60 ETH`) đang **Voting** (Bob `#3` đã vote 40% + Verifier `#10` đã Endorse) → Demo Alice `#2` vote duyệt (60%) hoặc Flag tố cáo! |
+| **#1: Central Vietnam Flood Relief 2026** | `ETH` | **Active** (1.0 / 1.0 ETH) | **M1** đã trả Vendor `0.38 ETH` (tiết kiệm `0.02 ETH`!) và Beneficiary `#4` đã xác nhận nhận hàng → Demo **Tamper Checker** + **Funds & Flow**. **M2** (`0.60 ETH`) đang **Voting** (Bob `#3` đã vote 40% + Platform Admin `#0` đã Endorse) → Demo Alice `#2` vote duyệt (60%) hoặc Flag tố cáo! |
 | **#2: Clean Solar Water Purifiers** | `ETH` | **Active** (0.5 / 2.0 ETH) | Chiến dịch đang gây quỹ → Demo Donor quyên góp thêm ETH, đặt Username. |
 | **#3: Mobile Medical Clinic Van** | `ETH` | **Cancelled** (0.5 ETH đã góp) | Chiến dịch bị hủy vì nhà cung cấp rút báo giá → Demo Alice `#2` (`0.3 ETH`) / Bob `#3` (`0.2 ETH`) bấm **Claim Refund** rút tiền 100% từ Escrow. |
-| **#4: Winter Warm Coats & Textbooks** | `ETH` | **Pending** (0.8 ETH) | Chưa đủ Beneficiary Consent → Demo `#5` (School Board) bấm **Gasless Accept (0 ETH)** rồi `#10` (Invoice Verifier) bấm **Approve & Publish**. |
+| **#4: Winter Warm Coats & Textbooks** | `ETH` | **Pending** (0.8 ETH) | Chưa đủ Beneficiary Consent → Demo `#5` (School Board) bấm **Gasless Accept (0 ETH)** rồi **Platform Admin `#0`** bấm **Approve & Publish**. |
 | **#5: Maternal Health Diagnostics** | `USDC` | **Active** (1,200 / 2,000 USDC) | Chiến dịch **Stablecoin USDC** (6 decimals, không biến động tỷ giá) → Demo faucet `+1,000 Test USDC`, **Approve & Donate USDC**, hoàn thiện đủ 2,000 USDC. |
 
 - **Voucher Program #1 (`AidVoucher1155`):** `Quang Tri Household Food Vouchers (50 USDC)` — `#4` (Red Cross) đang giữ **2 voucher** còn lại (đã seed 1 lượt đổi gasless), `#5` (School Board) đang giữ **2 voucher**.
@@ -114,25 +114,23 @@ Sau khi chạy `npm run contracts:seed:local`, hệ thống có sẵn **5 chiế
 
 ---
 
-## 4. Bảng Tra Cứu Nhanh Các User Demo (Hardhat Accounts `#0` – `#11`)
+## 4. Bảng Tra Cứu Nhanh Các User Demo (10 Tài Khoản Hardhat `#0` – `#9`)
 
 Tất cả tài khoản đều có sẵn **10,000 ETH** test trên Hardhat Node và có thể chuyển trực tiếp qua menu góc trên bên phải trên Navbar (chế độ Local Demo).
 
 | # | Tên hiển thị trên UI | Nhóm vai trò | Địa chỉ ví | Quyền / Dữ liệu nổi bật sau Seed |
 | :-: | :--- | :--- | :--- | :--- |
 | — | **Guest (Chưa đăng nhập)** | Khách | *(Không kết nối ví)* | Xem công khai toàn bộ chiến dịch, Supporters (Username + Ví), Flow, Audit Log, Tamper Checker. |
+| **#0** | **Platform Admin** | Admin #1 (Vận hành) | `0xf39F...2266` | Duyệt/hủy Campaign, Endorse hóa đơn, xử lý Dispute Flag, KYC Beneficiary (`#4`, `#5`), Emergency Pause + **Multisig Signer #1**. |
+| **#9** | **Compliance Co-Admin** | Admin #2 (Kiểm soát) | `0xa0Ee...9720` | KYC độc lập phía Vendor (`#6`, `#7`, khác `verifiedBy` với `#0`) + **Multisig Signer #2 (2-of-2)**. |
+| **#1** | **Charity Organizer** | Organizer | `0x7099...79C8` | Chủ sở hữu **Vietnam Hope Foundation** (tạo cả 5 chiến dịch & Voucher Program `#1`). |
 | **#2** | **Donor 1 (Alice)** | Donor | `0x3C44...93BC` | Góp 60% Campaign `#1`, góp `#2`, có `0.3 ETH` refund ở `#3`, góp `1,200 USDC` ở `#5` (còn `8,800 USDC`). |
 | **#3** | **Donor 2 (Bob)** | Donor | `0x90F7...b906` | Góp 40% Campaign `#1` (đã vote Approve M2), có `0.2 ETH` refund ở `#3`, có sẵn `10,000 USDC`. |
-| **#1** | **Charity Organizer** | Organizer | `0x7099...79C8` | Chủ sở hữu **Vietnam Hope Foundation** (tạo cả 5 chiến dịch & Voucher Program `#1`). |
 | **#4** | **Beneficiary 1 (Red Cross)** | Recipient | `0x15d3...6A65` | Đã KYC Beneficiary; xác nhận giao hàng M1 của `#1`; đang giữ **2 Voucher 50 USDC**. |
 | **#5** | **Beneficiary 2 (School Board)** | Recipient | `0x9965...A4dc` | Đã KYC Beneficiary; đang có **lời mời Consent** ở Campaign `#4`; đang giữ **2 Voucher 50 USDC**; nhận M2 của `#1`. |
 | **#6** | **Vendor 1 (Relief Logistics)** | Recipient | `0x976E...0aa9` | Đã KYC Vendor; đã nhận `0.38 ETH` từ M1 của `#1`; ký hóa đơn EIP-712 & nhận đổi Voucher. |
 | **#7** | **Vendor 2 (Highland Builders)** | Recipient | `0x14dC...9955` | Đã KYC Vendor; nhà cung cấp của M2 (`#1`) và Campaign `#4`. |
-| **#8** | **Applicant (Mekong Clinic)** | Recipient | `0x2361...1E8f` | Chưa duyệt KYC — đang có **Application Under Review** chờ Entity Verifier xét duyệt. |
-| **#0** | **Entity Verifier #1** | Admin / KYC | `0xf39F...2266` | `ENTITY_VERIFIER_ROLE` (đã duyệt Beneficiary `#4`, `#5`) + **Multisig Signer #1**. |
-| **#9** | **Entity Verifier #2** | Admin / KYC | `0xa0Ee...9720` | `ENTITY_VERIFIER_ROLE` (đã duyệt Vendor `#6`, `#7`) + **Multisig Signer #2**. |
-| **#10** | **Invoice Verifier** | Admin / Audit | `0xBcd4...4096` | `INVOICE_VERIFIER_ROLE`: duyệt/hủy Campaign, Endorse hóa đơn, xử lý Dispute Flag + **Multisig Signer #3**. |
-| **#11** | **Emergency Pauser** | Admin / Security | `0x71bE...5788` | Chỉ có `PAUSER_ROLE` (khóa/mở khẩn cấp contract — không thể duyệt tiền hay sửa Registry). |
+| **#8** | **Applicant (Mekong Clinic)** | Recipient | `0x2361...1E8f` | Chưa duyệt KYC — đang có **Application Under Review** chờ Admin xét duyệt. |
 
 ---
 
@@ -165,7 +163,7 @@ Tất cả tài khoản đều có sẵn **10,000 ETH** test trên Hardhat Node 
   3. **Bỏ phiếu giải ngân Milestone (Campaign #1 — M2):**
      - Dùng **Alice (`#2`)** (đang nắm 60% quyền biểu quyết) vào `/campaign/1` → ở **STEP 2** (đang Voting với 40% từ Bob), bấm **Approve**.
      - Tổng đồng thuận đạt 100% (≥ 50%) → M2 lập tức chuyển sang **Approved** (sẵn sàng cho Organizer giải ngân).
-     - *(Tùy chọn demo chống gian lận)* Thay vì Approve, bấm **Flag Issue** (đặt cọc `0.01 ETH` chống spam) → M2 bị đóng băng và đẩy vào hàng đợi tranh chấp của Invoice Verifier `#10`.
+     - *(Tùy chọn demo chống gian lận)* Thay vì Approve, bấm **Flag Issue** (đặt cọc `0.01 ETH` chống spam) → M2 bị đóng băng và đẩy vào hàng đợi tranh chấp của **Platform Admin `#0`**.
   4. **Tự rút hoàn tiền (Campaign #3 — `/campaign/3`):**
      - Mở Campaign `#3` (trạng thái Cancelled) → thấy hộp **Escrow Refund Available** (`0.3 ETH` cho Alice hoặc `0.2 ETH` cho Bob) → bấm **Claim Refund** → tiền về ví ngay và trạng thái đổi thành **Refund Claimed**.
 
@@ -217,14 +215,12 @@ Tất cả tài khoản đều có sẵn **10,000 ETH** test trên Hardhat Node 
 
 ---
 
-### G. Admin & Governance (Phân quyền 4 vai trò tách biệt — `/admin`)
+### G. Admin & Governance (Mô hình 2 Admin: Vận hành + Kiểm soát độc lập — `/admin`)
 
 | Tài khoản | Thao tác Demo tại `/admin` |
 | :--- | :--- |
-| **Entity Verifier `#0` hoặc `#9`** | Vào tab **Registry & Apps** → xem đơn chờ của **Mekong Rural Health Clinic (`#8`)** → bấm **Approve** để cấp tích xanh KYC on-chain. *(Lưu ý: hệ thống ghi rõ `verifiedBy`, tránh 1 người tự duyệt cả Vendor lẫn Beneficiary).* |
-| **Invoice Verifier `#10`** | 1. Vào tab **Campaigns** → sau khi `#5` đã Consent cho **Campaign #4**, nút **Approve & Publish** mở khóa → nhập ghi chú thẩm định và bấm duyệt để công khai Campaign `#4`.<br>2. Nếu Donor đã **Flag** một Milestone → vào tab **Alerts & Disputes** để chọn **Uphold Flag** (trả lại 0.01 ETH bond & hoàn về trạng thái tranh chấp/hủy) hoặc **Dismiss Flag** (tịch thu bond chống spam). |
-| **Emergency Pauser `#11`** | Ở góc phải trên cùng của `/admin`, bấm **Emergency Pause (PAUSER)** để đóng băng toàn bộ contract khi phát hiện sự cố, sau đó bấm **Resume Protocol** để mở lại. Chứng minh tài khoản `#11` **không có nút duyệt chiến dịch hay sửa Registry** (nguyên tắc đặc quyền tối thiểu). |
-| **Multisig 2-of-3 (`#0` + `#9` + `#10`)** | Vào tab **Roles & Multisig** → dùng `#0` tạo đề xuất quản trị (ví dụ cấp/gỡ role) → chuyển sang `#9` bấm **Confirm** (đạt 2/3 chữ ký) → sau thời gian Timelock thực thi an toàn. |
+| **Platform Admin `#0`** *(~90% thao tác Demo)* | 1. **Duyệt Campaign `#4`:** Vào tab **Campaigns** → sau khi `#5` đã Consent cho Campaign `#4`, nút **Approve & Publish** mở khóa → nhập ghi chú thẩm định và bấm duyệt để công khai Campaign `#4`.<br>2. **Xử lý Dispute Flag:** Nếu Donor đã **Flag** một Milestone → vào tab **Alerts & Disputes** để chọn **Uphold Flag** (trả lại `0.01 ETH` bond) hoặc **Dismiss Flag** (tịch thu bond chống spam).<br>3. **Duyệt KYC Beneficiary:** Vào tab **Registry & Apps** → duyệt đơn chờ của **Mekong Rural Health Clinic (`#8`)**.<br>4. **Emergency Pause:** Ở góc phải trên cùng của `/admin`, bấm **Emergency Pause (PAUSER)** để đóng băng khẩn cấp và **Resume Protocol** để mở lại. |
+| **Compliance Co-Admin `#9`** *(Kiểm soát chéo & Multisig)* | 1. **KYC độc lập cho Vendor:** Chuyên duyệt KYC phía nhà cung cấp (`Vendor`), đảm bảo `vendor.verifiedBy != beneficiary.verifiedBy` và ngăn người duyệt Vendor tự Endorse hóa đơn của Vendor đó.<br>2. **Đồng ký Multisig 2-of-2 + Timelock:** Vào tab **Roles & Multisig** → khi `#0` tạo đề xuất thay đổi quyền (ví dụ thêm/xóa Verifier hoặc Pauser), `#9` bấm **Confirm (2/2)** → sau thời gian Timelock thực thi an toàn (chống Single-Point-of-Failure). |
 
 ---
 
@@ -233,4 +229,4 @@ Tất cả tài khoản đều có sẵn **10,000 ETH** test trên Hardhat Node 
 - **Không tải được hồ sơ / không lưu được Username:** Kiểm tra Terminal 2 xem `npm run proofs:server` có đang chạy ở cổng `4000` không.
 - **Bấm Log Out nhưng vẫn hiện ví cũ:** Bấm nút **Log Out & View as Guest** trong menu ví trên Navbar (hệ thống lưu cờ `trustfund_guest_mode` để chặn MetaMask tự kết nối lại).
 - **MetaMask báo lỗi `Nonce too high` / `Internal JSON-RPC error`:** Do vừa khởi động lại `contracts:node`. Vào MetaMask → **Settings → Advanced → Clear activity tab data** rồi thử lại.
-- **Khuyến nghị khi thuyết trình ngắn (5–7 phút):** Dùng trình chuyển ví **Local Demo Wallet** ngay trên Navbar để chuyển vai trò (`Guest` → `Donor #2` → `Organizer #1` → `Beneficiary #5` → `Invoice Verifier #10`) mượt mà chỉ trong 1 click, không bị gián đoạn bởi cửa sổ popup MetaMask.
+- **Khuyến nghị khi thuyết trình ngắn (5–7 phút):** Dùng trình chuyển ví **Local Demo Wallet** ngay trên Navbar để chuyển vai trò (`Guest` → `Donor #2` → `Organizer #1` → `Beneficiary #5` → `Platform Admin #0` → `Compliance Co-Admin #9`) mượt mà chỉ trong 1 click, không bị gián đoạn bởi cửa sổ popup MetaMask.

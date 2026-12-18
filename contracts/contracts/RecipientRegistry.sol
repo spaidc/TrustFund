@@ -476,8 +476,8 @@ contract RecipientRegistry is AccessControl {
 
     /**
      * @notice Validates an Invoice Verifier endorsing a milestone invoice:
-     *         must hold INVOICE_VERIFIER_ROLE, vendor must be active single-role Vendor,
-     *         and endorser must NOT be the entity attestor of either vendor or beneficiary.
+     *         must hold INVOICE_VERIFIER_ROLE, vendor & beneficiary must be active single-role entities,
+     *         and endorser must NOT be the entity attestor of the Vendor (who receives the funds).
      */
     function checkEndorsement(address vendor, address beneficiary, address endorser)
         external
@@ -490,7 +490,10 @@ contract RecipientRegistry is AccessControl {
         if (v.entityType == EntityType.Both) return (3, vendor);
 
         RegisteredEntity storage b = _entities[beneficiary];
-        if (endorser == v.verifiedBy || endorser == b.verifiedBy) {
+        if (!b.active || b.entityType == EntityType.Vendor) return (2, beneficiary);
+        if (b.entityType == EntityType.Both) return (3, beneficiary);
+
+        if (endorser == v.verifiedBy) {
             return (4, endorser);
         }
         return (0, address(0));

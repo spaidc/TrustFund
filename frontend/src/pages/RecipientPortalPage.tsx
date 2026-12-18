@@ -51,6 +51,7 @@ import {
 } from "../utils/format";
 import { TamperCheckerModal } from "../components/TamperCheckerModal";
 import { DeliveryImpactCard } from "../components/StructuredProofViewer";
+import { ConfirmActionModal, ConfirmDialogConfig } from "../components/ConfirmActionModal";
 
 interface AssignedItem {
   campaign: CampaignData;
@@ -113,6 +114,7 @@ export const RecipientPortalPage: React.FC = () => {
     campaignId: number;
     milestone: MilestoneData;
   } | null>(null);
+  const [confirmConfig, setConfirmConfig] = useState<ConfirmDialogConfig | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -451,8 +453,7 @@ export const RecipientPortalPage: React.FC = () => {
     }
   };
 
-  const handleApplyVerification = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeApplyVerification = async () => {
     if (!writeRegistry) return;
     setBusy(true);
     setNotice(null);
@@ -487,6 +488,24 @@ export const RecipientPortalPage: React.FC = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleApplyVerification = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!writeRegistry) return;
+    setConfirmConfig({
+      title: "Submit KYC Verification Application?",
+      description:
+        "Uploads your entity verification JSON and registers your application on-chain for Admin KYC review.",
+      tone: "indigo",
+      confirmLabel: "Submit Application",
+      details: [
+        { label: "Organization", value: appOrgName.trim() },
+        { label: "Role", value: ENTITY_TYPE_LABELS[appEntityType] },
+        { label: "Registration #", value: appRegNumber.trim() },
+      ],
+      onConfirm: executeApplyVerification,
+    });
   };
 
   if (!isConnected) {
@@ -702,9 +721,22 @@ export const RecipientPortalPage: React.FC = () => {
                   <button
                     disabled={busy || !writeContract}
                     onClick={() =>
-                      runTx(`Accept Milestone #${milestone.id + 1} Assignment`, () =>
-                        writeContract!.acceptMilestoneAssignment(campaign.id, milestone.id)
-                      )
+                      setConfirmConfig({
+                        title: `Accept Milestone #${milestone.id + 1} Assignment?`,
+                        description:
+                          "Confirms your organization agrees to independently verify physical delivery for this milestone.",
+                        tone: "emerald",
+                        confirmLabel: "Accept Assignment",
+                        details: [
+                          { label: "Campaign", value: campaign.title },
+                          { label: "Milestone", value: `M#${milestone.id + 1} · ${milestone.title}` },
+                          { label: "Vendor", value: milestone.vendorName },
+                        ],
+                        onConfirm: () =>
+                          runTx(`Accept Milestone #${milestone.id + 1} Assignment`, () =>
+                            writeContract!.acceptMilestoneAssignment(campaign.id, milestone.id)
+                          ),
+                      })
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
@@ -712,7 +744,20 @@ export const RecipientPortalPage: React.FC = () => {
                   </button>
                   <button
                     disabled={busy || !signer}
-                    onClick={() => handleGaslessAccept(campaign.id, milestone.id)}
+                    onClick={() =>
+                      setConfirmConfig({
+                        title: `Gasless Accept Milestone #${milestone.id + 1}?`,
+                        description:
+                          "Signs an EIP-712 consent message with 0 ETH gas (relayed by Paymaster).",
+                        tone: "indigo",
+                        confirmLabel: "Sign & Relay (0 ETH)",
+                        details: [
+                          { label: "Campaign", value: campaign.title },
+                          { label: "Milestone", value: `M#${milestone.id + 1} · ${milestone.title}` },
+                        ],
+                        onConfirm: () => handleGaslessAccept(campaign.id, milestone.id),
+                      })
+                    }
                     className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
                   >
                     <ShieldCheck className="h-3.5 w-3.5" /> Gasless Accept (0 ETH)
@@ -727,13 +772,25 @@ export const RecipientPortalPage: React.FC = () => {
                   <button
                     disabled={busy || !writeContract || !(declineReasons[k] || "").trim()}
                     onClick={() =>
-                      runTx("Decline Assignment", () =>
-                        writeContract!.declineMilestoneAssignment(
-                          campaign.id,
-                          milestone.id,
-                          declineReasons[k].trim()
-                        )
-                      )
+                      setConfirmConfig({
+                        title: `Decline Milestone #${milestone.id + 1} Assignment?`,
+                        description:
+                          "Declining an assignment immediately cancels this campaign and unlocks 100% refunds for donors.",
+                        tone: "rose",
+                        confirmLabel: "Decline & Cancel Campaign",
+                        details: [
+                          { label: "Campaign", value: campaign.title },
+                          { label: "Reason", value: declineReasons[k].trim() },
+                        ],
+                        onConfirm: () =>
+                          runTx("Decline Assignment", () =>
+                            writeContract!.declineMilestoneAssignment(
+                              campaign.id,
+                              milestone.id,
+                              declineReasons[k].trim()
+                            )
+                          ),
+                      })
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                   >
@@ -803,14 +860,54 @@ export const RecipientPortalPage: React.FC = () => {
                       <div className="flex flex-wrap gap-2">
                         <button
                           disabled={busy}
-                          onClick={() => handleRedeemVoucher(vp, false)}
+                          onClick={() => {
+                            const vendorObj = whitelistedVendors.find(
+                              (v) =>
+                                v.wallet.toLowerCase() === (redeemVendorMap[vp.id] || "").toLowerCase()
+                            );
+                            setConfirmConfig({
+                              title: "Confirm Voucher Redemption?",
+                              description: `Burns 1 soulbound ERC-1155 voucher and transfers ${formatAsset(vp.unitValue, vp.token)} ${sym} atomically to the Vendor.`,
+                              tone: "emerald",
+                              confirmLabel: "Redeem 1 Voucher",
+                              details: [
+                                { label: "Program", value: vp.title },
+                                { label: "Value", value: `${formatAsset(vp.unitValue, vp.token)} ${sym}` },
+                                {
+                                  label: "Vendor",
+                                  value: vendorObj?.orgName || shortAddress(redeemVendorMap[vp.id] || ""),
+                                },
+                              ],
+                              onConfirm: () => handleRedeemVoucher(vp, false),
+                            });
+                          }}
                           className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50 cursor-pointer"
                         >
                           Redeem 1 Voucher
                         </button>
                         <button
                           disabled={busy}
-                          onClick={() => handleRedeemVoucher(vp, true)}
+                          onClick={() => {
+                            const vendorObj = whitelistedVendors.find(
+                              (v) =>
+                                v.wallet.toLowerCase() === (redeemVendorMap[vp.id] || "").toLowerCase()
+                            );
+                            setConfirmConfig({
+                              title: "Gasless Voucher Redemption (0 ETH)?",
+                              description: `Signs an EIP-712 VoucherRedemption (relayed with 0 ETH gas) and settles ${formatAsset(vp.unitValue, vp.token)} ${sym} to the Vendor.`,
+                              tone: "indigo",
+                              confirmLabel: "Sign & Redeem (0 ETH)",
+                              details: [
+                                { label: "Program", value: vp.title },
+                                { label: "Value", value: `${formatAsset(vp.unitValue, vp.token)} ${sym}` },
+                                {
+                                  label: "Vendor",
+                                  value: vendorObj?.orgName || shortAddress(redeemVendorMap[vp.id] || ""),
+                                },
+                              ],
+                              onConfirm: () => handleRedeemVoucher(vp, true),
+                            });
+                          }}
                           className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
                         >
                           Gasless Redeem (0 ETH)
@@ -983,7 +1080,28 @@ export const RecipientPortalPage: React.FC = () => {
                               <div className="flex flex-wrap gap-2">
                                 <button
                                   disabled={busy}
-                                  onClick={() => handleConfirmDelivery(campaign.id, milestone, false)}
+                                  onClick={() =>
+                                    setConfirmConfig({
+                                      title: `Confirm Physical Delivery (#${milestone.id + 1})?`,
+                                      description:
+                                        "Signs an EIP-712 DeliveryConfirmation and anchors your impact report hash on-chain, marking the milestone Completed.",
+                                      tone: "emerald",
+                                      confirmLabel: "Confirm & Anchor Delivery",
+                                      details: [
+                                        { label: "Campaign", value: campaign.title },
+                                        {
+                                          label: "Location",
+                                          value: deliveryLocation.trim() || "Verified Field Site",
+                                        },
+                                        {
+                                          label: "Beneficiaries",
+                                          value: `${Math.max(1, Number(beneficiariesReached) || 1)} ${unitLabel.trim() || "beneficiaries"}`,
+                                        },
+                                      ],
+                                      onConfirm: () =>
+                                        handleConfirmDelivery(campaign.id, milestone, false),
+                                    })
+                                  }
                                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
@@ -993,7 +1111,24 @@ export const RecipientPortalPage: React.FC = () => {
                                 </button>
                                 <button
                                   disabled={busy}
-                                  onClick={() => handleConfirmDelivery(campaign.id, milestone, true)}
+                                  onClick={() =>
+                                    setConfirmConfig({
+                                      title: `Gasless Confirm Delivery (#${milestone.id + 1})?`,
+                                      description:
+                                        "Signs an EIP-712 DeliveryConfirmation and relays it via the Paymaster (0 ETH gas).",
+                                      tone: "indigo",
+                                      confirmLabel: "Gasless Confirm (0 ETH)",
+                                      details: [
+                                        { label: "Campaign", value: campaign.title },
+                                        {
+                                          label: "Location",
+                                          value: deliveryLocation.trim() || "Verified Field Site",
+                                        },
+                                      ],
+                                      onConfirm: () =>
+                                        handleConfirmDelivery(campaign.id, milestone, true),
+                                    })
+                                  }
                                   className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
                                 >
                                   <ShieldCheck className="h-3.5 w-3.5" /> Gasless Confirm (0 ETH)
@@ -1055,6 +1190,12 @@ export const RecipientPortalPage: React.FC = () => {
           readContract={readContract}
         />
       )}
+
+      <ConfirmActionModal
+        config={confirmConfig}
+        busy={busy}
+        onClose={() => setConfirmConfig(null)}
+      />
     </div>
   );
 };

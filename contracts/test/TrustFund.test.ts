@@ -941,10 +941,11 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
           .registerEntity(stranger.address, "Rogue", "Other", 0, CID, HASH_1)
       ).to.be.reverted;
 
-      // 2. Even if an Entity Attestor is ALSO granted INVOICE_VERIFIER_ROLE, they CANNOT endorse a milestone whose entity they attested!
-      await registry.connect(entityVerifier1).addInvoiceVerifier(entityVerifier1.address);
+      // 2. Even if the Vendor's Entity Attestor (#9) is ALSO granted INVOICE_VERIFIER_ROLE,
+      //    they CANNOT endorse a milestone invoice for a Vendor they attested!
+      await registry.connect(entityVerifier1).addInvoiceVerifier(entityVerifier2.address);
       await expect(
-        trustFund.connect(entityVerifier1).verifierEndorseMilestone(id, 0)
+        trustFund.connect(entityVerifier2).verifierEndorseMilestone(id, 0)
       ).to.be.revertedWithCustomError(trustFund, "SameAttestorNotAllowed");
 
       // 3. Dedicated Pauser can pause/unpause, and resolveFlag respects whenNotPaused

@@ -43,7 +43,7 @@ async function main() {
   }
 
   const [
-    entityVerifier1, // #0 Entity Verifier #1 (Beneficiary Attestor, Multisig Owner #1)
+    platformAdmin,   // #0 Platform Admin (Beneficiary KYC, Invoice Verifier, Pauser, Multisig #1)
     organizer,       // #1 Charity Organizer
     donor1,          // #2 Donor 1 (Alice)
     donor2,          // #3 Donor 2 (Bob)
@@ -52,8 +52,7 @@ async function main() {
     vendor1,         // #6 Central Relief Logistics Supplier
     vendor2,         // #7 Highland Builders & School Supply Co.
     applicant,       // #8 Pending Verification Applicant (Mekong Community Clinic)
-    entityVerifier2, // #9 Entity Verifier #2 (Vendor Attestor, Multisig Owner #2)
-    invoiceVerifier, // #10 Independent Invoice Verifier (Multisig Owner #3)
+    coAdmin,         // #9 Compliance Co-Admin (Vendor KYC, Multisig #2)
   ] = await ethers.getSigners();
 
   const registry = await ethers.getContractAt("RecipientRegistry", deployment.registryAddress);
@@ -127,10 +126,10 @@ async function main() {
     verifiedDocuments: ["Construction Contractor License", "VAT Tax Compliance Certificate"],
   });
 
-  // EntityType: 0 = Vendor (attested by Entity Verifier #2), 1 = Beneficiary (attested by Entity Verifier #1)
+  // EntityType: 0 = Vendor (attested by Compliance Co-Admin #9), 1 = Beneficiary (attested by Platform Admin #0)
   await (
     await registry
-      .connect(entityVerifier1)
+      .connect(platformAdmin)
       .registerEntity(
         beneficiary1.address,
         "Local Red Cross Relief Unit",
@@ -142,7 +141,7 @@ async function main() {
   ).wait();
   await (
     await registry
-      .connect(entityVerifier1)
+      .connect(platformAdmin)
       .registerEntity(
         beneficiary2.address,
         "Ban X Primary School Board",
@@ -154,7 +153,7 @@ async function main() {
   ).wait();
   await (
     await registry
-      .connect(entityVerifier2)
+      .connect(coAdmin)
       .registerEntity(
         vendor1.address,
         "Central Relief Logistics Supplier",
@@ -166,7 +165,7 @@ async function main() {
   ).wait();
   await (
     await registry
-      .connect(entityVerifier2)
+      .connect(coAdmin)
       .registerEntity(
         vendor2.address,
         "Highland Builders & School Supply Co.",
@@ -316,10 +315,10 @@ async function main() {
     )
   ).wait();
 
-  // Beneficiaries accept assignments (Consent!) before Invoice Verifier approves
+  // Beneficiaries accept assignments (Consent!) before Platform Admin approves
   await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(1, 0)).wait();
   await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(1, 1)).wait();
-  await (await trustFund.connect(invoiceVerifier).approveCampaign(1, dd1.cid, dd1.hash)).wait();
+  await (await trustFund.connect(platformAdmin).approveCampaign(1, dd1.cid, dd1.hash)).wait();
 
   // Donations: Donor 1 = 0.6 ETH (60%), Donor 2 = 0.4 ETH (40%)
   await (
@@ -389,7 +388,7 @@ async function main() {
       .requestMilestoneRelease(1, 1, m2Amt, invoice2.cid, invoice2.hash, sigDeadline, m2VendorSig)
   ).wait();
   await (await trustFund.connect(donor2).voteMilestone(1, 1, true)).wait();
-  await (await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(1, 1)).wait();
+  await (await trustFund.connect(platformAdmin).verifierEndorseMilestone(1, 1)).wait();
 
   // -------------------------------------------------------------------------
   // Campaign #2: Active Fundraising Campaign
@@ -446,7 +445,7 @@ async function main() {
   ).wait();
   await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(2, 0)).wait();
   await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(2, 1)).wait();
-  await (await trustFund.connect(invoiceVerifier).approveCampaign(2, dd2.cid, dd2.hash)).wait();
+  await (await trustFund.connect(platformAdmin).approveCampaign(2, dd2.cid, dd2.hash)).wait();
   await (
     await trustFund
       .connect(donor1)
@@ -493,7 +492,7 @@ async function main() {
     )
   ).wait();
   await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(3, 0)).wait();
-  await (await trustFund.connect(invoiceVerifier).approveCampaign(3, dd3.cid, dd3.hash)).wait();
+  await (await trustFund.connect(platformAdmin).approveCampaign(3, dd3.cid, dd3.hash)).wait();
   await (
     await trustFund
       .connect(donor1)
@@ -506,7 +505,7 @@ async function main() {
   ).wait();
   await (
     await trustFund
-      .connect(invoiceVerifier)
+      .connect(platformAdmin)
       .cancelCampaign(3, "Supplier failed compliance audit — 100% escrow refund unlocked.")
   ).wait();
 
@@ -605,7 +604,7 @@ async function main() {
     ).wait();
     await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(5, 0)).wait();
     await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(5, 1)).wait();
-    await (await trustFund.connect(invoiceVerifier).approveCampaign(5, dd5.cid, dd5.hash)).wait();
+    await (await trustFund.connect(platformAdmin).approveCampaign(5, dd5.cid, dd5.hash)).wait();
 
     await (await usdc.connect(donor1).approve(deployment.address, 1_200n * 1_000_000n)).wait();
     await (
@@ -714,7 +713,7 @@ async function main() {
   console.log("  Campaign #1: Active ETH (M1 paid 0.38 ETH to Vendor #6 & confirmed by Beneficiary #4; M2 Voting)");
   console.log("  Campaign #2: Active ETH (25% funded)");
   console.log("  Campaign #3: Cancelled ETH (0.5 ETH refundable)");
-  console.log("  Campaign #4: Pending ETH (Awaiting Beneficiary #5 Consent -> Invoice Verifier Approve)");
+  console.log("  Campaign #4: Pending ETH (Awaiting Beneficiary #5 Consent -> Platform Admin #0 Approve)");
   console.log("  Campaign #5: Active USDC Stablecoin (1,200 / 2,000 USDC funded!)");
   console.log("  Pending Registry Application: Account #8 (Mekong Rural Health Clinic)");
   console.log("====================================================");

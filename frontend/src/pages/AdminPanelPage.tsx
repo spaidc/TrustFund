@@ -48,6 +48,7 @@ import {
 } from "../utils/format";
 import { FundLifecycleDonut } from "../components/CampaignCharts";
 import { ProposalAndScreeningDrawer } from "../components/StructuredProofViewer";
+import { ConfirmActionModal, ConfirmDialogConfig } from "../components/ConfirmActionModal";
 
 type AdminTab = "campaigns" | "disputes" | "registry" | "verifiers";
 
@@ -108,6 +109,7 @@ export const AdminPanelPage: React.FC = () => {
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
+  const [confirmConfig, setConfirmConfig] = useState<ConfirmDialogConfig | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -199,13 +201,8 @@ export const AdminPanelPage: React.FC = () => {
     }
   };
 
-  const handleRegisterEntity = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeRegisterEntity = async () => {
     if (!writeRegistry) return;
-    if (!ethers.isAddress(newRecWallet.trim())) {
-      setNotice({ type: "error", text: "Invalid Ethereum wallet address." });
-      return;
-    }
     setBusy(true);
     setNotice(null);
     try {
@@ -236,6 +233,29 @@ export const AdminPanelPage: React.FC = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRegisterEntity = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!writeRegistry) return;
+    if (!ethers.isAddress(newRecWallet.trim())) {
+      setNotice({ type: "error", text: "Invalid Ethereum wallet address." });
+      return;
+    }
+    setConfirmConfig({
+      title: `Register Verified ${ENTITY_TYPE_LABELS[newRecType]}?`,
+      description:
+        "Grants on-chain Verified Registry status under your attestor address (verifiedBy) with KYC proof anchored.",
+      tone: "emerald",
+      confirmLabel: "Register Entity",
+      details: [
+        { label: "Organization", value: newRecName.trim() },
+        { label: "Role", value: ENTITY_TYPE_LABELS[newRecType] },
+        { label: "Category", value: newRecCategory },
+        { label: "Wallet", value: newRecWallet.trim() },
+      ],
+      onConfirm: executeRegisterEntity,
+    });
   };
 
   const platformMetrics = useMemo(() => {
@@ -330,9 +350,18 @@ export const AdminPanelPage: React.FC = () => {
           <button
             disabled={busy}
             onClick={() =>
-              exec(isPaused ? "Unpause Contract" : "Emergency Pause", () =>
-                isPaused ? writeContract.unpause() : writeContract.pause()
-              )
+              setConfirmConfig({
+                title: isPaused ? "Resume Protocol Operations?" : "Trigger Emergency Pause?",
+                description: isPaused
+                  ? "Unpauses TrustFund so donations, voting, and milestone payouts can resume."
+                  : "Immediately freezes all state-changing protocol actions (donations, releases, votes) across TrustFund.",
+                tone: isPaused ? "emerald" : "rose",
+                confirmLabel: isPaused ? "Resume Protocol" : "Pause Protocol",
+                onConfirm: () =>
+                  exec(isPaused ? "Unpause Contract" : "Emergency Pause", () =>
+                    isPaused ? writeContract.unpause() : writeContract.pause()
+                  ),
+              })
             }
             className={`inline-flex items-center gap-2 self-start rounded-xl px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
               isPaused ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
@@ -352,32 +381,43 @@ export const AdminPanelPage: React.FC = () => {
       </div>
 
       {/* Active Role Separation Banner */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
-        <span className="font-semibold text-slate-600">Your Active Governance Roles:</span>
-        {isEntityVerifier && (
-          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
-            Entity Verifier (KYC)
-          </span>
-        )}
-        {isInvoiceVerifier && (
-          <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 font-bold text-indigo-800">
-            Invoice Verifier (Approvals &amp; Disputes)
-          </span>
-        )}
-        {isPauser && (
-          <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-bold text-rose-800">
-            Emergency Pauser
-          </span>
-        )}
-        {isMultisigOwner && (
-          <span className="rounded-full bg-purple-100 px-2.5 py-0.5 font-bold text-purple-800">
-            Multisig+Timelock Signer
-          </span>
-        )}
-        {!isEntityVerifier && !isInvoiceVerifier && !isPauser && !isMultisigOwner && !isAdmin && (
-          <span className="text-amber-800 font-medium">
-            Read-only viewer — switch to Entity Verifier (#0/#9), Invoice Verifier (#10), or Pauser (#11) in the top-right menu.
-          </span>
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-slate-600">Your Active Governance Roles:</span>
+          {isEntityVerifier && (
+            <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
+              Entity Verifier (KYC)
+            </span>
+          )}
+          {isInvoiceVerifier && (
+            <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 font-bold text-indigo-800">
+              Invoice Verifier (Approvals &amp; Disputes)
+            </span>
+          )}
+          {isPauser && (
+            <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-bold text-rose-800">
+              Emergency Pauser
+            </span>
+          )}
+          {isMultisigOwner && (
+            <span className="rounded-full bg-purple-100 px-2.5 py-0.5 font-bold text-purple-800">
+              Multisig+Timelock Signer
+            </span>
+          )}
+          {!isEntityVerifier && !isInvoiceVerifier && !isPauser && !isMultisigOwner && !isAdmin && (
+            <span className="text-amber-800 font-medium">
+              Read-only viewer — switch to Platform Admin (#0) or Compliance Co-Admin (#9) in the top-right menu.
+            </span>
+          )}
+        </div>
+        {isEntityVerifier && !isInvoiceVerifier && (
+          <p className="text-[11px] text-slate-500">
+            <strong>Compliance Co-Admin scope:</strong> You can independently attest/revoke{" "}
+            <strong>Vendors</strong> in <em>Registry &amp; Apps</em> and co-sign{" "}
+            <strong>2-of-2 Multisig</strong> proposals in <em>Roles &amp; Multisig</em>. Campaign
+            approvals, invoice endorsements, dispute resolutions, and Emergency Pause are restricted
+            to <strong>Platform Admin (#0)</strong>.
+          </p>
         )}
       </div>
 
@@ -482,6 +522,13 @@ export const AdminPanelPage: React.FC = () => {
       {/* TAB 1: Campaign Screening (with Proposal JSON + Milestone Consent Status!) */}
       {tab === "campaigns" && (
         <div className="space-y-6">
+          {!isInvoiceVerifier && isEntityVerifier && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              <strong>Read-only view for Compliance Co-Admin:</strong> Approving, rejecting, or
+              cancelling campaigns requires <code>INVOICE_VERIFIER_ROLE</code> (held by{" "}
+              <strong>Platform Admin #0</strong>).
+            </div>
+          )}
           <section className="space-y-3">
             <h2 className="text-base font-bold text-slate-900">
               Pending Verification Queue ({pendingCampaigns.length})
@@ -572,7 +619,23 @@ export const AdminPanelPage: React.FC = () => {
                           />
                           <button
                             disabled={busy || !allConsented}
-                            onClick={() => handleApproveCampaign(c)}
+                            onClick={() =>
+                              setConfirmConfig({
+                                title: `Approve & Publish Campaign #${c.id}?`,
+                                description:
+                                  "Stores your due-diligence checklist on-chain and opens the campaign for public donations.",
+                                tone: "emerald",
+                                confirmLabel: "Approve & Publish",
+                                details: [
+                                  { label: "Campaign", value: `#${c.id} · ${c.title}` },
+                                  {
+                                    label: "Goal",
+                                    value: `${formatAsset(c.goalAmount, c.token)} ${getAssetSymbol(c.token)}`,
+                                  },
+                                ],
+                                onConfirm: () => handleApproveCampaign(c),
+                              })
+                            }
                             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Publish
@@ -591,9 +654,21 @@ export const AdminPanelPage: React.FC = () => {
                           <button
                             disabled={busy || !(cancelReasons[c.id] || "").trim()}
                             onClick={() =>
-                              exec(`Reject Campaign #${c.id}`, () =>
-                                writeContract.cancelCampaign(c.id, cancelReasons[c.id].trim())
-                              )
+                              setConfirmConfig({
+                                title: `Reject Campaign #${c.id}?`,
+                                description:
+                                  "Permanently cancels this pending campaign proposal with your stated reason.",
+                                tone: "rose",
+                                confirmLabel: "Confirm Reject",
+                                details: [
+                                  { label: "Campaign", value: `#${c.id} · ${c.title}` },
+                                  { label: "Reason", value: cancelReasons[c.id].trim() },
+                                ],
+                                onConfirm: () =>
+                                  exec(`Reject Campaign #${c.id}`, () =>
+                                    writeContract.cancelCampaign(c.id, cancelReasons[c.id].trim())
+                                  ),
+                              })
                             }
                             className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                           >
@@ -652,9 +727,25 @@ export const AdminPanelPage: React.FC = () => {
                       <button
                         disabled={busy || !(cancelReasons[c.id] || "").trim()}
                         onClick={() =>
-                          exec(`Cancel Campaign #${c.id}`, () =>
-                            writeContract.cancelCampaign(c.id, cancelReasons[c.id].trim())
-                          )
+                          setConfirmConfig({
+                            title: `Cancel Active Campaign #${c.id}?`,
+                            description:
+                              "Immediately halts the campaign and unlocks 100% proportional escrow refunds for donors. This cannot be undone.",
+                            tone: "rose",
+                            confirmLabel: "Cancel Campaign & Unlock Refunds",
+                            details: [
+                              { label: "Campaign", value: `#${c.id} · ${c.title}` },
+                              {
+                                label: "Escrow Raised",
+                                value: `${formatAsset(c.raisedAmount, c.token)} ${getAssetSymbol(c.token)}`,
+                              },
+                              { label: "Reason", value: cancelReasons[c.id].trim() },
+                            ],
+                            onConfirm: () =>
+                              exec(`Cancel Campaign #${c.id}`, () =>
+                                writeContract.cancelCampaign(c.id, cancelReasons[c.id].trim())
+                              ),
+                          })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
                       >
@@ -672,6 +763,12 @@ export const AdminPanelPage: React.FC = () => {
       {/* TAB 2: Alerts & Donor Disputes Queue */}
       {tab === "disputes" && (
         <div className="space-y-4">
+          {!isInvoiceVerifier && isEntityVerifier && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              <strong>Read-only view for Compliance Co-Admin:</strong> Resolving donor dispute flags
+              requires <code>INVOICE_VERIFIER_ROLE</code> (held by <strong>Platform Admin #0</strong>).
+            </div>
+          )}
           {disputeAlerts.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
               No active donor disputes or overdue delivery alerts.
@@ -723,14 +820,29 @@ export const AdminPanelPage: React.FC = () => {
                       <button
                         disabled={busy || !(flagNotes[k] || "").trim()}
                         onClick={() =>
-                          exec("Dismiss Dispute Flag", () =>
-                            writeContract.resolveFlag(
-                              campaign.id,
-                              milestone.id,
-                              true,
-                              flagNotes[k].trim()
-                            )
-                          )
+                          setConfirmConfig({
+                            title: "Dismiss Donor Dispute Flag?",
+                            description:
+                              "Marks the flag invalid, forfeits the reporter's 0.01 ETH anti-spam bond, and unblocks the milestone.",
+                            tone: "amber",
+                            confirmLabel: "Dismiss Flag",
+                            details: [
+                              {
+                                label: "Milestone",
+                                value: `${campaign.title} · M#${milestone.id + 1}`,
+                              },
+                              { label: "Resolution Note", value: flagNotes[k].trim() },
+                            ],
+                            onConfirm: () =>
+                              exec("Dismiss Dispute Flag", () =>
+                                writeContract.resolveFlag(
+                                  campaign.id,
+                                  milestone.id,
+                                  true,
+                                  flagNotes[k].trim()
+                                )
+                              ),
+                          })
                         }
                         className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                       >
@@ -739,14 +851,29 @@ export const AdminPanelPage: React.FC = () => {
                       <button
                         disabled={busy || !(flagNotes[k] || "").trim()}
                         onClick={() =>
-                          exec("Uphold Flag & Reject Milestone", () =>
-                            writeContract.resolveFlag(
-                              campaign.id,
-                              milestone.id,
-                              false,
-                              flagNotes[k].trim()
-                            )
-                          )
+                          setConfirmConfig({
+                            title: "Uphold Flag & Reject Milestone?",
+                            description:
+                              "Confirms the dispute, automatically refunds the 0.01 ETH bond to the reporting donor, and rejects/suspends the milestone.",
+                            tone: "rose",
+                            confirmLabel: "Uphold Flag & Reject",
+                            details: [
+                              {
+                                label: "Milestone",
+                                value: `${campaign.title} · M#${milestone.id + 1}`,
+                              },
+                              { label: "Resolution Note", value: flagNotes[k].trim() },
+                            ],
+                            onConfirm: () =>
+                              exec("Uphold Flag & Reject Milestone", () =>
+                                writeContract.resolveFlag(
+                                  campaign.id,
+                                  milestone.id,
+                                  false,
+                                  flagNotes[k].trim()
+                                )
+                              ),
+                          })
                         }
                         className="rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
                       >
@@ -792,9 +919,22 @@ export const AdminPanelPage: React.FC = () => {
                       <button
                         disabled={busy}
                         onClick={() =>
-                          exec(`Approve ${app.orgName}`, () =>
-                            writeRegistry.approveApplication(app.wallet)
-                          )
+                          setConfirmConfig({
+                            title: `Approve KYC for ${app.orgName}?`,
+                            description:
+                              "Activates this organization in the Verified Registry under your attestor wallet.",
+                            tone: "emerald",
+                            confirmLabel: "Approve Entity",
+                            details: [
+                              { label: "Organization", value: app.orgName },
+                              { label: "Role", value: ENTITY_TYPE_LABELS[app.entityType] },
+                              { label: "Wallet", value: app.wallet },
+                            ],
+                            onConfirm: () =>
+                              exec(`Approve ${app.orgName}`, () =>
+                                writeRegistry.approveApplication(app.wallet)
+                              ),
+                          })
                         }
                         className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                       >
@@ -815,12 +955,25 @@ export const AdminPanelPage: React.FC = () => {
                       <button
                         disabled={busy || !(appRejectReasons[app.wallet] || "").trim()}
                         onClick={() =>
-                          exec(`Reject ${app.orgName}`, () =>
-                            writeRegistry.rejectApplication(
-                              app.wallet,
-                              appRejectReasons[app.wallet].trim()
-                            )
-                          )
+                          setConfirmConfig({
+                            title: `Reject KYC Application for ${app.orgName}?`,
+                            description:
+                              "Declines this verification request and records the rejection reason on-chain.",
+                            tone: "rose",
+                            confirmLabel: "Reject Application",
+                            details: [
+                              { label: "Organization", value: app.orgName },
+                              { label: "Wallet", value: app.wallet },
+                              { label: "Reason", value: appRejectReasons[app.wallet].trim() },
+                            ],
+                            onConfirm: () =>
+                              exec(`Reject ${app.orgName}`, () =>
+                                writeRegistry.rejectApplication(
+                                  app.wallet,
+                                  appRejectReasons[app.wallet].trim()
+                                )
+                              ),
+                          })
                         }
                         className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                       >
@@ -939,9 +1092,22 @@ export const AdminPanelPage: React.FC = () => {
                     <button
                       disabled={busy}
                       onClick={() =>
-                        exec(`Revoke ${rec.orgName}`, () =>
-                          writeRegistry.revokeEntity(rec.wallet, "Revoked by compliance verifier")
-                        )
+                        setConfirmConfig({
+                          title: `Revoke Verified Status for ${rec.orgName}?`,
+                          description:
+                            "Deactivates this entity in the Verified Registry and immediately blocks any pending milestone payouts or voucher redemptions to this wallet.",
+                          tone: "rose",
+                          confirmLabel: "Confirm Revoke",
+                          details: [
+                            { label: "Organization", value: rec.orgName },
+                            { label: "Role", value: ENTITY_TYPE_LABELS[rec.entityType] },
+                            { label: "Wallet", value: rec.wallet },
+                          ],
+                          onConfirm: () =>
+                            exec(`Revoke ${rec.orgName}`, () =>
+                              writeRegistry.revokeEntity(rec.wallet, "Revoked by compliance verifier")
+                            ),
+                        })
                       }
                       className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
                     >
@@ -1005,7 +1171,21 @@ export const AdminPanelPage: React.FC = () => {
                         <button
                           disabled={busy}
                           onClick={() =>
-                            exec(`Remove ${shortAddress(v)}`, () => writeRegistry[group.removeFn](v))
+                            setConfirmConfig({
+                              title: `Remove ${group.title} Member?`,
+                              description:
+                                "Revokes this role immediately from the selected address.",
+                              tone: "rose",
+                              confirmLabel: "Remove Role",
+                              details: [
+                                { label: "Role Group", value: group.title },
+                                { label: "Address", value: v },
+                              ],
+                              onConfirm: () =>
+                                exec(`Remove ${shortAddress(v)}`, () =>
+                                  writeRegistry[group.removeFn](v)
+                                ),
+                            })
                           }
                           className="text-rose-600 hover:text-rose-800 cursor-pointer"
                         >
@@ -1060,17 +1240,28 @@ export const AdminPanelPage: React.FC = () => {
                       : newRoleKind === "invoice"
                       ? "addInvoiceVerifier"
                       : "addPauser";
-                  const calldata = readRegistry.interface.encodeFunctionData(fnName, [
-                    newRoleAddr.trim(),
-                  ]);
-                  exec("Propose Governance Role Change", () =>
-                    writeTimelock.proposeTransaction(
-                      registryAddress,
-                      0,
-                      calldata,
-                      `${fnName}(${shortAddress(newRoleAddr.trim(), 5)})`
-                    )
-                  ).then(() => setNewRoleAddr(""));
+                  const target = newRoleAddr.trim();
+                  const calldata = readRegistry.interface.encodeFunctionData(fnName, [target]);
+                  setConfirmConfig({
+                    title: "Submit Multisig Role Proposal?",
+                    description:
+                      "Creates a governance proposal in GovernanceMultisigTimelock. Co-signers must confirm and wait for the timelock delay before execution.",
+                    tone: "indigo",
+                    confirmLabel: "Submit Proposal",
+                    details: [
+                      { label: "Action", value: fnName },
+                      { label: "Target Wallet", value: target },
+                    ],
+                    onConfirm: () =>
+                      exec("Propose Governance Role Change", () =>
+                        writeTimelock.proposeTransaction(
+                          registryAddress,
+                          0,
+                          calldata,
+                          `${fnName}(${shortAddress(target, 5)})`
+                        )
+                      ).then(() => setNewRoleAddr("")),
+                  });
                 }}
                 className="flex flex-wrap gap-2.5 items-center rounded-xl bg-slate-50 border border-slate-200 p-3"
               >
@@ -1145,9 +1336,23 @@ export const AdminPanelPage: React.FC = () => {
                             <button
                               disabled={busy}
                               onClick={() =>
-                                exec(`Confirm Proposal #${p.id}`, () =>
-                                  writeTimelock.confirmTransaction(p.id)
-                                )
+                                setConfirmConfig({
+                                  title: `Confirm Multisig Proposal #${p.id}?`,
+                                  description: p.description,
+                                  tone: "indigo",
+                                  confirmLabel: `Confirm (${p.confirmations + 1}/${timelockInfo.threshold})`,
+                                  details: [
+                                    { label: "Proposal", value: `#${p.id}` },
+                                    {
+                                      label: "Signatures",
+                                      value: `${p.confirmations + 1} / ${timelockInfo.threshold}`,
+                                    },
+                                  ],
+                                  onConfirm: () =>
+                                    exec(`Confirm Proposal #${p.id}`, () =>
+                                      writeTimelock.confirmTransaction(p.id)
+                                    ),
+                                })
                               }
                               className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
                             >
@@ -1158,9 +1363,16 @@ export const AdminPanelPage: React.FC = () => {
                             <button
                               disabled={busy}
                               onClick={() =>
-                                exec(`Execute Proposal #${p.id}`, () =>
-                                  writeTimelock.executeTransaction(p.id)
-                                )
+                                setConfirmConfig({
+                                  title: `Execute Multisig Proposal #${p.id}?`,
+                                  description: `Timelock elapsed. Executing: ${p.description}`,
+                                  tone: "emerald",
+                                  confirmLabel: "Execute Proposal",
+                                  onConfirm: () =>
+                                    exec(`Execute Proposal #${p.id}`, () =>
+                                      writeTimelock.executeTransaction(p.id)
+                                    ),
+                                })
                               }
                               className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                             >
@@ -1175,12 +1387,17 @@ export const AdminPanelPage: React.FC = () => {
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-                No Multisig+Timelock proposals queued yet. Any Multisig signer (#0, #9, #10) can propose role changes above.
+                No Multisig+Timelock proposals queued yet. Any Multisig signer (#0 or #9) can propose role changes above.
               </div>
             )}
           </div>
         </div>
       )}
+      <ConfirmActionModal
+        config={confirmConfig}
+        busy={busy}
+        onClose={() => setConfirmConfig(null)}
+      />
     </div>
   );
 };

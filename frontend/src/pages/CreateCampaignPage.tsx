@@ -19,6 +19,7 @@ import {
   RegisteredEntityData,
 } from "../types/charity";
 import { parseAssetAmount, parseContractError, shortAddress } from "../utils/format";
+import { ConfirmActionModal, ConfirmDialogConfig } from "../components/ConfirmActionModal";
 
 interface MilestoneDraft {
   title: string;
@@ -190,33 +191,10 @@ export const CreateCampaignPage: React.FC = () => {
     setMilestones(milestones.map((m, i) => (i === idx ? { ...m, [field]: value } : m)));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    if (!writeContract) {
-      setError("Please connect your wallet first.");
-      return;
-    }
-    if (selfDealViolation) {
-      setError("Organizer wallet cannot be listed as Vendor or Beneficiary.");
-      return;
-    }
-    if (partySeparationError) {
-      setError(partySeparationError);
-      return;
-    }
+  const [confirmConfig, setConfirmConfig] = useState<ConfirmDialogConfig | null>(null);
 
-    for (let i = 0; i < milestones.length; i++) {
-      if (!ethers.isAddress(milestones[i].vendor) || !ethers.isAddress(milestones[i].beneficiary)) {
-        setError(`Milestone #${i + 1} requires both a Verified Vendor and a Verified Beneficiary.`);
-        return;
-      }
-      if ((Number(milestones[i].amountEth) || 0) <= 0) {
-        setError(`Milestone #${i + 1} budget must be greater than 0 ${currency}.`);
-        return;
-      }
-    }
-
+  const executeCreateCampaign = async () => {
+    if (!writeContract) return;
     setSubmitting(true);
     try {
       const proposalJson: ProposalProof = {
@@ -269,6 +247,52 @@ export const CreateCampaignPage: React.FC = () => {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!writeContract) {
+      setError("Please connect your wallet first.");
+      return;
+    }
+    if (selfDealViolation) {
+      setError("Organizer wallet cannot be listed as Vendor or Beneficiary.");
+      return;
+    }
+    if (partySeparationError) {
+      setError(partySeparationError);
+      return;
+    }
+
+    for (let i = 0; i < milestones.length; i++) {
+      if (!ethers.isAddress(milestones[i].vendor) || !ethers.isAddress(milestones[i].beneficiary)) {
+        setError(`Milestone #${i + 1} requires both a Verified Vendor and a Verified Beneficiary.`);
+        return;
+      }
+      if ((Number(milestones[i].amountEth) || 0) <= 0) {
+        setError(`Milestone #${i + 1} budget must be greater than 0 ${currency}.`);
+        return;
+      }
+    }
+
+    setConfirmConfig({
+      title: "Publish New Charity Campaign?",
+      description:
+        "Uploads your structured proposal JSON and creates the campaign in Pending status (all designated Beneficiaries must consent before Admin approval).",
+      tone: "emerald",
+      confirmLabel: "Confirm & Publish",
+      details: [
+        { label: "Title", value: title.trim() },
+        { label: "Organizer", value: organizerName.trim() },
+        {
+          label: "Total Goal",
+          value: `${totalGoalEth.toFixed(currency === "USDC" ? 2 : 4)} ${currency}`,
+        },
+        { label: "Milestones", value: `${milestones.length} milestone(s)` },
+      ],
+      onConfirm: executeCreateCampaign,
+    });
   };
 
   return (
@@ -617,6 +641,12 @@ export const CreateCampaignPage: React.FC = () => {
           </button>
         </div>
       </form>
+
+      <ConfirmActionModal
+        config={confirmConfig}
+        busy={submitting}
+        onClose={() => setConfirmConfig(null)}
+      />
     </div>
   );
 };
