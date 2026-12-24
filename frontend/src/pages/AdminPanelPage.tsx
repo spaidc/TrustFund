@@ -29,8 +29,6 @@ import {
   CampaignData,
   CampaignStatus,
   DueDiligenceProof,
-  ENTITY_TYPE_LABELS,
-  EntityType,
   GovernanceProposalData,
   MilestoneData,
   MilestoneStatus,
@@ -47,10 +45,16 @@ import {
   shortAddress,
 } from "../utils/format";
 import { FundLifecycleDonut } from "../components/CampaignCharts";
-import { ProposalAndScreeningDrawer } from "../components/StructuredProofViewer";
+import {
+  EstimateCard,
+  ExpenseStatementCard,
+  ProposalAndScreeningDrawer,
+} from "../components/StructuredProofViewer";
+import { StatementReviewActions } from "../components/StatementReviewActions";
+import { chainNow } from "../utils/clock";
 import { ConfirmActionModal, ConfirmDialogConfig } from "../components/ConfirmActionModal";
 
-type AdminTab = "campaigns" | "disputes" | "registry" | "verifiers";
+type AdminTab = "campaigns" | "statements" | "disputes" | "registry" | "verifiers";
 
 export const AdminPanelPage: React.FC = () => {
   const {
@@ -98,7 +102,6 @@ export const AdminPanelPage: React.FC = () => {
   const [newRecWallet, setNewRecWallet] = useState("");
   const [newRecName, setNewRecName] = useState("");
   const [newRecCategory, setNewRecCategory] = useState<string>("Disaster Relief");
-  const [newRecType, setNewRecType] = useState<EntityType>(EntityType.Vendor);
   const [newRecLegalRef, setNewRecLegalRef] = useState("");
 
   // Governance role proposal form
@@ -178,13 +181,13 @@ export const AdminPanelPage: React.FC = () => {
         reviewedBy: "TrustFund Platform Verifier",
         checks: [
           { label: "Organizer identity & proposal scope verified", passed: true },
-          { label: "All Vendors & Beneficiaries verified active in Registry", passed: true },
-          { label: "Independent Beneficiary assignment consent confirmed on-chain", passed: true },
+          { label: "Every recipient is active in the Verified Registry", passed: true },
+          { label: "Every recipient accepted its assignment on-chain", passed: true },
           { label: "Milestone budgets & execution timeline reviewed", passed: true },
         ],
         notes:
           (ddNotes[c.id] || "").trim() ||
-          `Approved campaign #${c.id} after verifying partner entities and budget.`,
+          `Approved campaign #${c.id} after checking its recipients and budget.`,
       };
       const uploaded = await uploadStructuredProof(`dd-campaign-${c.id}.json`, ddPayload);
       const tx = await writeContract.approveCampaign(c.id, uploaded.cid, uploaded.sha256Hash);
@@ -209,7 +212,6 @@ export const AdminPanelPage: React.FC = () => {
       const kycPayload = {
         type: "entity_kyc",
         orgName: newRecName.trim(),
-        entityRole: ENTITY_TYPE_LABELS[newRecType],
         registrationNumber: newRecLegalRef.trim() || "VERIFIED-BY-ADMIN",
         verifiedAt: new Date().toISOString(),
       };
@@ -218,7 +220,6 @@ export const AdminPanelPage: React.FC = () => {
         newRecWallet.trim(),
         newRecName.trim(),
         newRecCategory,
-        newRecType,
         uploaded.cid,
         uploaded.sha256Hash
       );
@@ -243,14 +244,13 @@ export const AdminPanelPage: React.FC = () => {
       return;
     }
     setConfirmConfig({
-      title: `Register Verified ${ENTITY_TYPE_LABELS[newRecType]}?`,
+      title: "Register a verified recipient?",
       description:
         "Grants on-chain Verified Registry status under your attestor address (verifiedBy) with KYC proof anchored.",
       tone: "emerald",
-      confirmLabel: "Register Entity",
+      confirmLabel: "Register Recipient",
       details: [
         { label: "Organization", value: newRecName.trim() },
-        { label: "Role", value: ENTITY_TYPE_LABELS[newRecType] },
         { label: "Category", value: newRecCategory },
         { label: "Wallet", value: newRecWallet.trim() },
       ],
@@ -316,7 +316,13 @@ export const AdminPanelPage: React.FC = () => {
     (e) => e.applicationStatus === ApplicationStatus.Pending
   );
 
-  const nowSec = Math.floor(Date.now() / 1000);
+  const statementsToReview = campaigns.flatMap((campaign) =>
+    (milestonesMap[campaign.id] || [])
+      .filter((m) => m.status === MilestoneStatus.Reported)
+      .map((milestone) => ({ campaign, milestone }))
+  );
+
+  const nowSec = chainNow();
   const disputeAlerts = useMemo(() => {
     const list: Array<{ campaign: CampaignData; milestone: MilestoneData; kind: "flag" | "overdue" }> = [];
     campaigns.forEach((c) => {
@@ -324,8 +330,8 @@ export const AdminPanelPage: React.FC = () => {
         if (m.flagged) list.push({ campaign: c, milestone: m, kind: "flag" });
         if (
           m.status === MilestoneStatus.Disbursed &&
-          m.deliveryDeadline > 0 &&
-          nowSec > m.deliveryDeadline
+          m.statementDeadline > 0 &&
+          nowSec > m.statementDeadline
         ) {
           list.push({ campaign: c, milestone: m, kind: "overdue" });
         }
@@ -342,7 +348,7 @@ export const AdminPanelPage: React.FC = () => {
             Admin &amp; Verifier Dashboard
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Screen campaigns with structured proposals, resolve donor disputes, approve registry applications, and manage verifiers.
+            Approve campaigns, review expense statements, resolve donor flags, and verify recipients.
           </p>
         </div>
 
@@ -386,12 +392,12 @@ export const AdminPanelPage: React.FC = () => {
           <span className="font-semibold text-slate-600">Your Active Governance Roles:</span>
           {isEntityVerifier && (
             <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
-              Entity Verifier (KYC)
+              Recipient KYC
             </span>
           )}
           {isInvoiceVerifier && (
             <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 font-bold text-indigo-800">
-              Invoice Verifier (Approvals &amp; Disputes)
+              Campaign &amp; Statement Verifier
             </span>
           )}
           {isPauser && (
@@ -412,10 +418,9 @@ export const AdminPanelPage: React.FC = () => {
         </div>
         {isEntityVerifier && !isInvoiceVerifier && (
           <p className="text-[11px] text-slate-500">
-            <strong>Compliance Co-Admin scope:</strong> You can independently attest/revoke{" "}
-            <strong>Vendors</strong> in <em>Registry &amp; Apps</em> and co-sign{" "}
-            <strong>2-of-2 Multisig</strong> proposals in <em>Roles &amp; Multisig</em>. Campaign
-            approvals, invoice endorsements, dispute resolutions, and Emergency Pause are restricted
+            <strong>Compliance Co-Admin scope:</strong> you verify and revoke recipients under{" "}
+            <em>Registry &amp; Apps</em> and co-sign 2-of-2 multisig proposals. Whoever verifies a
+            recipient cannot approve its spending, so campaign approval and statement review belong
             to <strong>Platform Admin (#0)</strong>.
           </p>
         )}
@@ -449,7 +454,7 @@ export const AdminPanelPage: React.FC = () => {
             )}
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-            <span className="text-xs font-medium text-slate-500">Paid to Vendors</span>
+            <span className="text-xs font-medium text-slate-500">Paid to Recipients</span>
             <div className="mt-2 text-2xl font-bold text-emerald-600">
               {formatEth(platformMetrics.totalDisbursed)}{" "}
               <span className="text-sm font-medium text-emerald-400">ETH</span>
@@ -473,9 +478,9 @@ export const AdminPanelPage: React.FC = () => {
             )}
           </div>
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-            <span className="text-xs font-medium text-slate-500">Open Alerts / Apps</span>
+            <span className="text-xs font-medium text-slate-500">Waiting for Action</span>
             <div className="mt-2 text-2xl font-bold text-purple-600">
-              {disputeAlerts.length + pendingApplications.length}
+              {disputeAlerts.length + pendingApplications.length + statementsToReview.length}
             </div>
           </div>
         </div>
@@ -491,10 +496,14 @@ export const AdminPanelPage: React.FC = () => {
         </div>
       </section>
 
-      {/* 4 Clean Admin Tabs */}
+      {/* Admin Tabs */}
       <div className="border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
         {[
           { id: "campaigns" as AdminTab, label: `Campaigns (${pendingCampaigns.length} pending)` },
+          {
+            id: "statements" as AdminTab,
+            label: `Statements (${statementsToReview.length} to review)`,
+          },
           { id: "disputes" as AdminTab, label: `Alerts & Disputes (${disputeAlerts.length})` },
           {
             id: "registry" as AdminTab,
@@ -540,7 +549,7 @@ export const AdminPanelPage: React.FC = () => {
             ) : (
               pendingCampaigns.map((c) => {
                 const msList = milestonesMap[c.id] || [];
-                const allConsented = msList.every((m) => m.beneficiaryAccepted);
+                const allConsented = msList.every((m) => m.recipientAccepted);
                 return (
                   <div
                     key={c.id}
@@ -569,10 +578,10 @@ export const AdminPanelPage: React.FC = () => {
 
                     <ProposalAndScreeningDrawer proposalCID={c.metadataCID} dueDiligenceCID="" />
 
-                    {/* Milestone Vendor/Beneficiary + Consent Audit Table */}
+                    {/* Recipient consent per milestone */}
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-bold uppercase text-slate-400">
-                        Milestones &amp; Beneficiary Consent Status
+                        Milestones &amp; Recipient Consent
                       </div>
                       {msList.map((m) => (
                         <div
@@ -583,20 +592,17 @@ export const AdminPanelPage: React.FC = () => {
                             <strong>
                               M{m.id + 1}: {m.title}
                             </strong>{" "}
-                            ({formatAsset(m.amount, c.token)} {getAssetSymbol(c.token)}) &mdash; Vendor:{" "}
-                            <span className="font-medium">{m.vendorName}</span> &rarr; Beneficiary:{" "}
-                            <span className="font-medium">{m.beneficiaryName}</span>
+                            ({formatAsset(m.amount, c.token)} {getAssetSymbol(c.token)}) &mdash;{" "}
+                            <span className="font-medium">{m.recipientName}</span>
                           </div>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                              m.beneficiaryAccepted
+                              m.recipientAccepted
                                 ? "bg-emerald-100 text-emerald-700"
                                 : "bg-amber-100 text-amber-700"
                             }`}
                           >
-                            {m.beneficiaryAccepted
-                              ? "✓ Beneficiary Consented"
-                              : "⏳ Awaiting Beneficiary Consent"}
+                            {m.recipientAccepted ? "Recipient accepted" : "Waiting for recipient"}
                           </span>
                         </div>
                       ))}
@@ -606,7 +612,7 @@ export const AdminPanelPage: React.FC = () => {
                       <div className="space-y-2.5 pt-3 border-t border-slate-100">
                         {!allConsented && (
                           <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                            Approval locked until every designated Beneficiary accepts assignment in their Portal.
+                            You can approve once every recipient has accepted its assignment in the Recipient Portal.
                           </div>
                         )}
                         <div className="flex flex-wrap items-center gap-2">
@@ -760,7 +766,70 @@ export const AdminPanelPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: Alerts & Donor Disputes Queue */}
+      {/* TAB 2: Expense statements waiting for a verifier */}
+      {tab === "statements" && (
+        <div className="space-y-4">
+          <p className="max-w-3xl text-sm text-slate-600">
+            Compare each invoice with the approved estimate and open the files. Look e-invoices up on
+            the tax authority portal. Accepting a statement settles the milestone and unlocks the next
+            one.
+          </p>
+          {!isInvoiceVerifier && isEntityVerifier && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              Read-only for you: the wallet that verifies recipients cannot also accept their
+              spending. <strong>Platform Admin (#0)</strong> reviews statements.
+            </div>
+          )}
+          {statementsToReview.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+              No statement is waiting for review.
+            </div>
+          ) : (
+            statementsToReview.map(({ campaign, milestone }) => (
+              <div
+                key={`${campaign.id}-${milestone.id}`}
+                className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <Link
+                      to={`/campaign/${campaign.id}`}
+                      className="text-base font-bold text-slate-900 hover:text-emerald-700"
+                    >
+                      {campaign.title}
+                    </Link>
+                    <p className="text-xs text-slate-500">
+                      Milestone #{milestone.id + 1}: {milestone.title} &bull; {milestone.recipientName}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-lg font-bold tabular-nums text-slate-900">
+                      {formatAsset(milestone.spentAmount, campaign.token)}{" "}
+                      {getAssetSymbol(campaign.token)}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      spent of {formatAsset(milestone.disbursedAmount, campaign.token)} paid
+                    </div>
+                  </div>
+                </div>
+                <EstimateCard
+                  cid={milestone.requestProofCID}
+                  assetSymbol={getAssetSymbol(campaign.token)}
+                />
+                <ExpenseStatementCard milestone={milestone} token={campaign.token} />
+                <StatementReviewActions
+                  campaign={campaign}
+                  milestone={milestone}
+                  busy={busy}
+                  runTx={exec}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: Alerts & Donor Disputes Queue */}
       {tab === "disputes" && (
         <div className="space-y-4">
           {!isInvoiceVerifier && isEntityVerifier && (
@@ -771,7 +840,7 @@ export const AdminPanelPage: React.FC = () => {
           )}
           {disputeAlerts.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-              No active donor disputes or overdue delivery alerts.
+              No open donor flags or overdue statements.
             </div>
           ) : (
             disputeAlerts.map(({ campaign, milestone, kind }) => {
@@ -790,7 +859,7 @@ export const AdminPanelPage: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            <AlertTriangle className="h-3 w-3" /> Delivery Overdue
+                            <AlertTriangle className="h-3 w-3" /> Statement Overdue
                           </>
                         )}
                       </span>
@@ -803,6 +872,14 @@ export const AdminPanelPage: React.FC = () => {
                       {kind === "flag" && (
                         <p className="text-xs text-rose-800 mt-1">
                           <strong>Flag Reason:</strong> {milestone.flagReason}
+                        </p>
+                      )}
+                      {kind === "overdue" && (
+                        <p className="text-xs text-rose-800 mt-1">
+                          {milestone.recipientName} received{" "}
+                          {formatAsset(milestone.disbursedAmount, campaign.token)}{" "}
+                          {getAssetSymbol(campaign.token)}. The statement was due{" "}
+                          {formatDateTime(milestone.statementDeadline)}.
                         </p>
                       )}
                     </div>
@@ -888,7 +965,7 @@ export const AdminPanelPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: Registry & Pending Self-Applications */}
+      {/* TAB 4: Registry & Pending Self-Applications */}
       {tab === "registry" && (
         <div className="space-y-6">
           {pendingApplications.length > 0 && (
@@ -905,9 +982,6 @@ export const AdminPanelPage: React.FC = () => {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-bold text-slate-900">{app.orgName}</span>
-                        <span className="rounded bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
-                          {ENTITY_TYPE_LABELS[app.entityType]}
-                        </span>
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         {app.category} &bull; <span className="font-mono">{app.wallet}</span>
@@ -927,7 +1001,6 @@ export const AdminPanelPage: React.FC = () => {
                             confirmLabel: "Approve Entity",
                             details: [
                               { label: "Organization", value: app.orgName },
-                              { label: "Role", value: ENTITY_TYPE_LABELS[app.entityType] },
                               { label: "Wallet", value: app.wallet },
                             ],
                             onConfirm: () =>
@@ -993,7 +1066,7 @@ export const AdminPanelPage: React.FC = () => {
             >
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <UserPlus className="h-4 w-4 text-emerald-600" />
-                Direct Register Verified Vendor / Beneficiary
+                Register a Verified Recipient
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
@@ -1007,19 +1080,11 @@ export const AdminPanelPage: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="Official Organization / Supplier Name"
+                  placeholder="Official organization name"
                   value={newRecName}
                   onChange={(e) => setNewRecName(e.target.value)}
                   className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
-                <select
-                  value={newRecType}
-                  onChange={(e) => setNewRecType(Number(e.target.value) as EntityType)}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
-                >
-                  <option value={EntityType.Vendor}>Vendor (Supplier — Receives Payouts)</option>
-                  <option value={EntityType.Beneficiary}>Beneficiary (Receiver — Confirms Delivery)</option>
-                </select>
                 <select
                   value={newRecCategory}
                   onChange={(e) => setNewRecCategory(e.target.value)}
@@ -1044,7 +1109,7 @@ export const AdminPanelPage: React.FC = () => {
                 disabled={busy}
                 className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
               >
-                Register Verified Entity
+                Register Recipient
               </button>
             </form>
           )}
@@ -1063,9 +1128,6 @@ export const AdminPanelPage: React.FC = () => {
                         className={`h-4 w-4 ${rec.active ? "text-emerald-600" : "text-slate-400"}`}
                       />
                       <span className="text-sm font-bold text-slate-900">{rec.orgName}</span>
-                      <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                        {ENTITY_TYPE_LABELS[rec.entityType]}
-                      </span>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           rec.active ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
@@ -1095,12 +1157,11 @@ export const AdminPanelPage: React.FC = () => {
                         setConfirmConfig({
                           title: `Revoke Verified Status for ${rec.orgName}?`,
                           description:
-                            "Deactivates this entity in the Verified Registry and immediately blocks any pending milestone payouts or voucher redemptions to this wallet.",
+                            "Deactivates this entity in the Verified Registry and immediately blocks any pending milestone payout to this wallet.",
                           tone: "rose",
                           confirmLabel: "Confirm Revoke",
                           details: [
                             { label: "Organization", value: rec.orgName },
-                            { label: "Role", value: ENTITY_TYPE_LABELS[rec.entityType] },
                             { label: "Wallet", value: rec.wallet },
                           ],
                           onConfirm: () =>
@@ -1120,22 +1181,22 @@ export const AdminPanelPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: Separated Roles & Multisig + Timelock Governance */}
+      {/* TAB 5: Separated Roles & Multisig + Timelock Governance */}
       {tab === "verifiers" && (
         <div className="space-y-6">
           {/* Separated Least-Privilege Role Roster */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {[
               {
-                title: "Entity Verifiers (KYC)",
-                subtitle: "Onboard & revoke Vendors / Beneficiaries",
+                title: "Recipient KYC Verifiers",
+                subtitle: "Verify and revoke recipient organizations",
                 list: entityVerifiers,
                 badge: "bg-emerald-100 text-emerald-800",
                 removeFn: "removeEntityVerifier",
               },
               {
-                title: "Invoice Verifiers",
-                subtitle: "Approve campaigns, endorse invoices & resolve flags",
+                title: "Campaign & Statement Verifiers",
+                subtitle: "Approve campaigns, review statements and resolve flags",
                 list: invoiceVerifiers,
                 badge: "bg-indigo-100 text-indigo-800",
                 removeFn: "removeInvoiceVerifier",
@@ -1272,8 +1333,8 @@ export const AdminPanelPage: React.FC = () => {
                   }
                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
                 >
-                  <option value="entity">Add Entity Verifier</option>
-                  <option value="invoice">Add Invoice Verifier</option>
+                  <option value="entity">Add Recipient KYC Verifier</option>
+                  <option value="invoice">Add Campaign &amp; Statement Verifier</option>
                   <option value="pauser">Add Emergency Pauser</option>
                 </select>
                 <input

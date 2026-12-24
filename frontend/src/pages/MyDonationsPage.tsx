@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Compass,
+  ReceiptText,
   RotateCcw,
   User,
   Vote,
@@ -28,11 +29,13 @@ import {
 } from "../types/charity";
 import {
   formatAsset,
+  formatDateTime,
   formatEth,
   getAssetSymbol,
   isTokenCampaign,
   shortAddress,
 } from "../utils/format";
+import { chainNow } from "../utils/clock";
 import { computeDonorAccountPosition } from "../utils/accounting";
 import { SegmentedProgressBar } from "../components/SegmentedProgressBar";
 import { DonationPassportCard } from "../components/DonationPassportCard";
@@ -45,6 +48,7 @@ interface SupportedCampaignEntry {
   claimedRefund: boolean;
   votingWeightPct: number;
   pendingVotes: MilestoneData[];
+  openStatements: MilestoneData[];
 }
 
 export const MyDonationsPage: React.FC = () => {
@@ -147,6 +151,12 @@ export const MyDonationsPage: React.FC = () => {
               })
             );
             const pendingVotes = votingMilestones.filter((_, i) => voteStates[i]);
+            const openStatements = milestones.filter(
+              (m) =>
+                c.status === CampaignStatus.Active &&
+                m.status === MilestoneStatus.Reported &&
+                m.reviewDeadline > chainNow()
+            );
             const votingWeightPct =
               c.raisedAmount > 0n
                 ? Number((myContribution * 10000n) / c.raisedAmount) / 100
@@ -160,6 +170,7 @@ export const MyDonationsPage: React.FC = () => {
               claimedRefund,
               votingWeightPct,
               pendingVotes,
+              openStatements,
             };
           })
         );
@@ -182,11 +193,11 @@ export const MyDonationsPage: React.FC = () => {
   // B1 Fix: Accurate personal position using per-wallet `claimedRefund`, separated by ETH vs USDC
   const personalStats = useMemo(() => {
     let ethDonated = 0n;
-    let ethDelivered = 0n;
+    let ethPaidOut = 0n;
     let ethInEscrow = 0n;
     let ethRefunded = 0n;
     let usdcDonated = 0n;
-    let usdcDelivered = 0n;
+    let usdcPaidOut = 0n;
     let usdcInEscrow = 0n;
     let usdcRefunded = 0n;
     let actionCount = 0;
@@ -199,25 +210,28 @@ export const MyDonationsPage: React.FC = () => {
       );
       if (isTokenCampaign(item.campaign.token)) {
         usdcDonated += item.myContribution;
-        usdcDelivered += pos.disbursed;
+        usdcPaidOut += pos.disbursed;
         usdcInEscrow += pos.escrow;
         usdcRefunded += pos.refunded;
       } else {
         ethDonated += item.myContribution;
-        ethDelivered += pos.disbursed;
+        ethPaidOut += pos.disbursed;
         ethInEscrow += pos.escrow;
         ethRefunded += pos.refunded;
       }
-      actionCount += item.pendingVotes.length + (item.myRefundable > 0n ? 1 : 0);
+      actionCount +=
+        item.pendingVotes.length +
+        item.openStatements.length +
+        (item.myRefundable > 0n ? 1 : 0);
     }
 
     return {
       ethDonated,
-      ethDelivered,
+      ethPaidOut,
       ethInEscrow,
       ethRefunded,
       usdcDonated,
-      usdcDelivered,
+      usdcPaidOut,
       usdcInEscrow,
       usdcRefunded,
       actionCount,
@@ -368,21 +382,21 @@ export const MyDonationsPage: React.FC = () => {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Reached Recipients</div>
           <div className="mt-2 text-2xl font-bold text-emerald-600">
-            {personalStats.ethDelivered > 0n || personalStats.usdcDelivered === 0n ? (
+            {personalStats.ethPaidOut > 0n || personalStats.usdcPaidOut === 0n ? (
               <>
-                {formatEth(personalStats.ethDelivered)}{" "}
+                {formatEth(personalStats.ethPaidOut)}{" "}
                 <span className="text-sm font-medium text-emerald-400">ETH</span>
               </>
             ) : (
               <>
-                {formatUsdc(personalStats.usdcDelivered)}{" "}
+                {formatUsdc(personalStats.usdcPaidOut)}{" "}
                 <span className="text-sm font-medium text-emerald-400">USDC</span>
               </>
             )}
           </div>
-          {personalStats.ethDelivered > 0n && personalStats.usdcDelivered > 0n && (
+          {personalStats.ethPaidOut > 0n && personalStats.usdcPaidOut > 0n && (
             <div className="text-xs font-bold text-emerald-700 mt-0.5">
-              + {formatUsdc(personalStats.usdcDelivered)} USDC
+              + {formatUsdc(personalStats.usdcPaidOut)} USDC
             </div>
           )}
           <div className="mt-1 text-[11px] text-slate-400">Your share disbursed</div>
@@ -421,7 +435,7 @@ export const MyDonationsPage: React.FC = () => {
             {personalStats.actionCount}
           </div>
           <div className="mt-1 text-[11px] text-slate-400">
-            {personalStats.actionCount > 0 ? "Open votes or refunds" : "All caught up"}
+            {personalStats.actionCount > 0 ? "Votes, statements or refunds" : "All caught up"}
           </div>
         </div>
       </div>
@@ -454,6 +468,27 @@ export const MyDonationsPage: React.FC = () => {
                       className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
                     >
                       Review &amp; Vote
+                    </Link>
+                  </div>
+                ))}
+                {item.openStatements.map((ms) => (
+                  <div
+                    key={`statement-${item.campaign.id}-${ms.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-purple-200 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <ReceiptText className="h-4 w-4 text-purple-600 shrink-0" />
+                      <span>
+                        <strong>{item.campaign.title}</strong> — {ms.recipientName} filed the
+                        expense statement for milestone {ms.id + 1}. You can flag a problem until{" "}
+                        {formatDateTime(ms.reviewDeadline)}.
+                      </span>
+                    </div>
+                    <Link
+                      to={`/campaign/${item.campaign.id}`}
+                      className="rounded-lg bg-purple-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-purple-700"
+                    >
+                      Check Statement
                     </Link>
                   </div>
                 ))}

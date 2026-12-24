@@ -4,6 +4,7 @@ import { Award, CheckCircle2, Clock, Lock, RotateCcw, ArrowUpRight } from "lucid
 import {
   CAMPAIGN_STATUS_META,
   CampaignData,
+  CampaignStatus,
   DonationData,
   MILESTONE_STATUS_META,
   MilestoneData,
@@ -15,6 +16,7 @@ import {
   computeDonorAccountPosition,
   computeExpectedMilestonePayout,
 } from "../utils/accounting";
+import { isPaid } from "../utils/statement";
 
 interface DonationPassportCardProps {
   donation: DonationData;
@@ -41,9 +43,18 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
   const { disbursed: myDisbursed, refunded: myRefunded, escrow: myEscrow } =
     computeDonorAccountPosition(campaign, donation.amount, claimedRefund);
 
-  const proportionalAmount = (totalWei: bigint): bigint => {
-    if (raised === 0n) return 0n;
-    return (totalWei * donation.amount) / raised;
+  // Paid milestones use the real split. Unpaid ones are measured against the goal until it is
+  // reached, so the shares never add up to more than the donation itself.
+  const closed =
+    campaign.status === CampaignStatus.Cancelled || campaign.status === CampaignStatus.Failed;
+  const planBase = raised > campaign.goalAmount ? raised : campaign.goalAmount;
+  const shareLabel = (ms: MilestoneData): string => {
+    const paid = isPaid(ms);
+    const base = paid ? raised : planBase;
+    if (base === 0n || (!paid && closed)) return "Not paid";
+    const share =
+      (computeExpectedMilestonePayout(campaign, milestones, ms) * donation.amount) / base;
+    return paid ? fmt(share) : `Up to ${fmt(share)}`;
   };
 
   const statusMeta = CAMPAIGN_STATUS_META[campaign.status];
@@ -128,19 +139,11 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
         <div>
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Proportional Recipient Allocation
+              Your share of each milestone
             </span>
-            <span className="text-[10px] text-slate-400">Includes pro-rata stretch</span>
           </div>
           <div className="space-y-2">
             {milestones.map((ms) => {
-              // B3 Fix: Use expected pro-rata payout so overfunded campaigns account for 100% of ETH
-              const expectedMsTotal = computeExpectedMilestonePayout(
-                campaign,
-                milestones,
-                ms
-              );
-              const myShareOfMs = proportionalAmount(expectedMsTotal);
               const meta = MILESTONE_STATUS_META[ms.status];
               return (
                 <div
@@ -152,13 +155,12 @@ export const DonationPassportCard: React.FC<DonationPassportCardProps> = ({
                       M{ms.id + 1}: {ms.title}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Vendor: <strong>{ms.vendorName}</strong> &rarr; Beneficiary:{" "}
-                      <strong>{ms.beneficiaryName}</strong>
+                      Recipient: <strong>{ms.recipientName}</strong>
                     </div>
                   </div>
                   <div className="text-right">
                     <div className="font-bold text-slate-900">
-                      {fmt(myShareOfMs)}
+                      {shareLabel(ms)}
                     </div>
                     <span
                       className={`mt-0.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}

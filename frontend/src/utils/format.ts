@@ -1,4 +1,5 @@
 import { ethers } from "ethers";
+import { chainNow } from "./clock";
 
 export function shortAddress(address?: string, chars = 4): string {
   if (!address) return "";
@@ -51,8 +52,7 @@ export function formatDateTime(unixSeconds: number): string {
 }
 
 export function formatTimeRemaining(deadlineSeconds: number): string {
-  const now = Math.floor(Date.now() / 1000);
-  const diff = deadlineSeconds - now;
+  const diff = deadlineSeconds - chainNow();
   if (diff <= 0) return "Deadline passed";
   const days = Math.floor(diff / 86400);
   const hours = Math.floor((diff % 86400) / 3600);
@@ -80,7 +80,27 @@ export function getExplorerAddressUrl(chainId: number, address: string): string 
   return null;
 }
 
+const CONTRACT_ERROR_MESSAGES: Record<string, string> = {
+  PreviousMilestoneNotSettled:
+    "The previous milestone is not settled yet. Its expense statement must be accepted first.",
+  SpentAmountInvalid: "The reported total must be above zero and no more than the amount received.",
+  SameAttestorNotAllowed:
+    "Four-eyes rule: the wallet that KYC-verified this recipient cannot also approve it.",
+  RecipientNotVerified: "This recipient is not active in the Verified Registry.",
+  RecipientConsentPending: "Every recipient must accept its assignment before approval.",
+  MilestoneUnderDispute: "This milestone is under dispute. Wait for the flag to be resolved.",
+  ReviewWindowStillOpen: "The 7-day review window is still open.",
+  StatementNotOverdue: "The statement deadline has not passed yet.",
+  GracePeriodNotElapsed: "The 7-day grace period after the statement deadline is still running.",
+  SelfDealingNotAllowed: "The organizer wallet cannot be a recipient of its own campaign.",
+  InvalidPartySignature: "The signature does not match the recipient or the submitted data.",
+  SignatureExpired: "The signature has expired. Please sign again.",
+  Unauthorized: "This wallet is not allowed to perform this action.",
+};
+
 export function parseContractError(err: unknown): string {
+  const revertName = (err as { revert?: { name?: string } | null })?.revert?.name;
+  if (revertName && CONTRACT_ERROR_MESSAGES[revertName]) return CONTRACT_ERROR_MESSAGES[revertName];
   const anyErr = err as {
     reason?: string;
     shortMessage?: string;

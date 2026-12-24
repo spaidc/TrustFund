@@ -14,7 +14,6 @@ import { fetchAllEntities } from "../services/contractService";
 import { uploadStructuredProof } from "../services/ipfsService";
 import {
   CAMPAIGN_CATEGORIES,
-  EntityType,
   ProposalProof,
   RegisteredEntityData,
 } from "../types/charity";
@@ -25,8 +24,7 @@ interface MilestoneDraft {
   title: string;
   description: string;
   amountEth: string;
-  vendor: string;
-  beneficiary: string;
+  recipient: string;
 }
 
 export const CreateCampaignPage: React.FC = () => {
@@ -55,17 +53,15 @@ export const CreateCampaignPage: React.FC = () => {
   const [milestones, setMilestones] = useState<MilestoneDraft[]>([
     {
       title: "Phase 1: Emergency Relief Supplies",
-      description: "Vendor supplies relief kits; Beneficiary verifies distribution.",
+      description: "The recipient buys relief kits and hands them to listed households.",
       amountEth: "0.4",
-      vendor: "",
-      beneficiary: "",
+      recipient: "",
     },
     {
       title: "Phase 2: School Classroom Repair",
-      description: "Contractor delivers materials; School Board confirms completion.",
+      description: "The school board hires a builder and repairs two classrooms.",
       amountEth: "0.6",
-      vendor: "",
-      beneficiary: "",
+      recipient: "",
     },
   ]);
 
@@ -82,34 +78,11 @@ export const CreateCampaignPage: React.FC = () => {
         if (!active) return;
         setEntities(activeList);
 
-        const vendors = activeList.filter((e) => e.entityType === EntityType.Vendor);
-        const beneficiaries = activeList.filter(
-          (e) => e.entityType === EntityType.Beneficiary
-        );
-
         setMilestones((prev) =>
-          prev.map((m, idx) => {
-            const chosenVendor =
-              m.vendor || vendors[idx % Math.max(1, vendors.length)]?.wallet || "";
-            const chosenVendorEntity = vendors.find(
-              (v) => v.wallet.toLowerCase() === chosenVendor.toLowerCase()
-            );
-            const compatibleBeneficiaries = chosenVendorEntity
-              ? beneficiaries.filter(
-                  (b) =>
-                    b.wallet.toLowerCase() !== chosenVendorEntity.wallet.toLowerCase() &&
-                    b.verifiedBy.toLowerCase() !== chosenVendorEntity.verifiedBy.toLowerCase()
-                )
-              : beneficiaries;
-            const fallbackPool =
-              compatibleBeneficiaries.length > 0 ? compatibleBeneficiaries : beneficiaries;
-            return {
-              ...m,
-              vendor: chosenVendor,
-              beneficiary:
-                m.beneficiary || fallbackPool[idx % Math.max(1, fallbackPool.length)]?.wallet || "",
-            };
-          })
+          prev.map((m, idx) => ({
+            ...m,
+            recipient: m.recipient || activeList[idx % Math.max(1, activeList.length)]?.wallet || "",
+          }))
         );
       } catch (err) {
         console.error(err);
@@ -121,24 +94,6 @@ export const CreateCampaignPage: React.FC = () => {
     };
   }, [readRegistry]);
 
-  const activeVendors = useMemo(
-    () => entities.filter((e) => e.entityType === EntityType.Vendor),
-    [entities]
-  );
-
-  const activeBeneficiaries = useMemo(
-    () => entities.filter((e) => e.entityType === EntityType.Beneficiary),
-    [entities]
-  );
-
-  const entityByWallet = useMemo(() => {
-    const map: Record<string, RegisteredEntityData> = {};
-    entities.forEach((e) => {
-      map[e.wallet.toLowerCase()] = e;
-    });
-    return map;
-  }, [entities]);
-
   const totalGoalEth = useMemo(
     () => milestones.reduce((acc, m) => acc + (Number(m.amountEth) || 0), 0),
     [milestones]
@@ -147,26 +102,12 @@ export const CreateCampaignPage: React.FC = () => {
   const selfDealViolation = useMemo(() => {
     if (!account) return false;
     const lower = account.toLowerCase();
-    return milestones.some(
-      (m) => m.vendor.toLowerCase() === lower || m.beneficiary.toLowerCase() === lower
-    );
+    return milestones.some((m) => m.recipient.toLowerCase() === lower);
   }, [milestones, account]);
 
-  const partySeparationError = useMemo(() => {
-    for (let i = 0; i < milestones.length; i++) {
-      const m = milestones[i];
-      if (!m.vendor || !m.beneficiary) continue;
-      if (m.vendor.toLowerCase() === m.beneficiary.toLowerCase()) {
-        return `Milestone #${i + 1}: Vendor and Beneficiary cannot be the same wallet.`;
-      }
-      const vEnt = entityByWallet[m.vendor.toLowerCase()];
-      const bEnt = entityByWallet[m.beneficiary.toLowerCase()];
-      if (vEnt && bEnt && vEnt.verifiedBy.toLowerCase() === bEnt.verifiedBy.toLowerCase()) {
-        return `Milestone #${i + 1}: Vendor (${vEnt.orgName}) and Beneficiary (${bEnt.orgName}) were attested by the same Verifier (${shortAddress(vEnt.verifiedBy, 4)}). Independent attestors are required.`;
-      }
-    }
-    return null;
-  }, [milestones, entityByWallet]);
+  // Milestones run one after another: 7 days to vote, 30 to file the statement, 7 to review it
+  const suggestedExecutionDays = Math.min(365, milestones.length * 45);
+  const executionTooShort = Number(executionDays) < suggestedExecutionDays;
 
   const addMilestone = () => {
     if (milestones.length >= 10) return;
@@ -176,8 +117,7 @@ export const CreateCampaignPage: React.FC = () => {
         title: "",
         description: "",
         amountEth: "0.2",
-        vendor: activeVendors[0]?.wallet || "",
-        beneficiary: activeBeneficiaries[0]?.wallet || "",
+        recipient: entities[0]?.wallet || "",
       },
     ]);
   };
@@ -205,7 +145,7 @@ export const CreateCampaignPage: React.FC = () => {
         targetBeneficiaries: targetBeneficiaries.trim(),
         budgetBreakdown: milestones.map((m) => ({
           item: m.title.trim(),
-          estimatedEth: m.amountEth,
+          estimated: `${m.amountEth} ${currency}`,
         })),
       };
 
@@ -219,8 +159,7 @@ export const CreateCampaignPage: React.FC = () => {
         title: m.title.trim(),
         description: m.description.trim(),
         amount: parseAssetAmount(m.amountEth, selectedToken),
-        vendor: m.vendor.trim(),
-        beneficiary: m.beneficiary.trim(),
+        recipient: m.recipient.trim(),
       }));
 
       const goalWei = formattedMilestones.reduce((acc, m) => acc + m.amount, 0n);
@@ -257,17 +196,13 @@ export const CreateCampaignPage: React.FC = () => {
       return;
     }
     if (selfDealViolation) {
-      setError("Organizer wallet cannot be listed as Vendor or Beneficiary.");
-      return;
-    }
-    if (partySeparationError) {
-      setError(partySeparationError);
+      setError("The organizer wallet cannot be a recipient.");
       return;
     }
 
     for (let i = 0; i < milestones.length; i++) {
-      if (!ethers.isAddress(milestones[i].vendor) || !ethers.isAddress(milestones[i].beneficiary)) {
-        setError(`Milestone #${i + 1} requires both a Verified Vendor and a Verified Beneficiary.`);
+      if (!ethers.isAddress(milestones[i].recipient)) {
+        setError(`Milestone #${i + 1} needs a verified recipient.`);
         return;
       }
       if ((Number(milestones[i].amountEth) || 0) <= 0) {
@@ -279,7 +214,7 @@ export const CreateCampaignPage: React.FC = () => {
     setConfirmConfig({
       title: "Publish New Charity Campaign?",
       description:
-        "Uploads your structured proposal JSON and creates the campaign in Pending status (all designated Beneficiaries must consent before Admin approval).",
+        "Uploads your structured proposal JSON and creates the campaign in Pending status (every recipient must accept before a verifier can approve it).",
       tone: "emerald",
       confirmLabel: "Confirm & Publish",
       details: [
@@ -305,8 +240,8 @@ export const CreateCampaignPage: React.FC = () => {
           </h1>
         </div>
         <p className="text-sm text-slate-500 mt-1">
-          Pair a <strong>Verified Vendor</strong> (receives {currency}) with an independent{" "}
-          <strong>Verified Beneficiary</strong> (must accept consent &amp; confirm delivery).
+          Each milestone pays one <strong>verified recipient</strong> directly from escrow. The
+          recipient then files an expense statement before the next milestone can open.
         </p>
       </div>
 
@@ -410,7 +345,7 @@ export const CreateCampaignPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Expected Beneficiaries *
+                Who Will Be Helped *
               </label>
               <input
                 type="text"
@@ -474,23 +409,30 @@ export const CreateCampaignPage: React.FC = () => {
                 onChange={(e) => setExecutionDays(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
               />
+              {executionTooShort && (
+                <p className="mt-1 text-xs text-amber-700">
+                  {milestones.length} {milestones.length === 1 ? "milestone runs" : "milestones run"}{" "}
+                  one after another and may need up to {suggestedExecutionDays} days (voting,
+                  statement and review).
+                </p>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Itemized Milestones — Vendor + Independent Beneficiary */}
+        {/* Milestones, one recipient each */}
         <div className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                2. Cross-Verified Milestones (Vendor &rarr; Beneficiary)
+                2. Milestones and Recipients
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Target Goal:{" "}
                 <strong className="text-emerald-700">
                   {totalGoalEth.toFixed(currency === "USDC" ? 2 : 4)} {currency}
                 </strong>{" "}
-                &bull; Designated Beneficiaries must accept assignment before Invoice Verifier approval.
+                &bull; Each recipient must accept before a verifier can approve the campaign.
               </p>
             </div>
             <button
@@ -506,14 +448,7 @@ export const CreateCampaignPage: React.FC = () => {
           {selfDealViolation && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0" />
-              Organizer wallet cannot be listed as Vendor or Beneficiary.
-            </div>
-          )}
-
-          {partySeparationError && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900 flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              {partySeparationError}
+              The organizer wallet cannot be a recipient.
             </div>
           )}
 
@@ -567,7 +502,7 @@ export const CreateCampaignPage: React.FC = () => {
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Deliverable Scope
+                    What the recipient will do
                   </label>
                   <input
                     type="text"
@@ -577,44 +512,23 @@ export const CreateCampaignPage: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Verified Vendor (Receives {currency}) *
-                    </label>
-                    <select
-                      required
-                      value={ms.vendor}
-                      onChange={(e) => updateMilestone(idx, "vendor", e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-emerald-500 focus:outline-none"
-                    >
-                      <option value="">Select verified vendor...</option>
-                      {activeVendors.map((v) => (
-                        <option key={v.wallet} value={v.wallet}>
-                          {v.orgName} ({shortAddress(v.wallet, 4)} · Verifier {shortAddress(v.verifiedBy, 3)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Verified Beneficiary (Confirms Delivery) *
-                    </label>
-                    <select
-                      required
-                      value={ms.beneficiary}
-                      onChange={(e) => updateMilestone(idx, "beneficiary", e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-emerald-500 focus:outline-none"
-                    >
-                      <option value="">Select verified beneficiary...</option>
-                      {activeBeneficiaries.map((b) => (
-                        <option key={b.wallet} value={b.wallet}>
-                          {b.orgName} ({shortAddress(b.wallet, 4)} · Verifier {shortAddress(b.verifiedBy, 3)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Verified recipient (receives {currency} and files the statement) *
+                  </label>
+                  <select
+                    required
+                    value={ms.recipient}
+                    onChange={(e) => updateMilestone(idx, "recipient", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">Select a verified recipient...</option>
+                    {entities.map((r) => (
+                      <option key={r.wallet} value={r.wallet}>
+                        {r.orgName} · {r.category} ({shortAddress(r.wallet, 4)})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             ))}
@@ -634,7 +548,7 @@ export const CreateCampaignPage: React.FC = () => {
           </div>
           <button
             type="submit"
-            disabled={!isConnected || submitting || selfDealViolation || Boolean(partySeparationError)}
+            disabled={!isConnected || submitting || selfDealViolation}
             className="rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
           >
             {submitting ? "Publishing Proposal..." : "Create Campaign"}

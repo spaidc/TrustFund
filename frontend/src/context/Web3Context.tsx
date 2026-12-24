@@ -11,8 +11,6 @@ import {
   getTimelockContract,
   getUsdcAddress,
   getUsdcContract,
-  getVoucherAddress,
-  getVoucherContract,
 } from "../services/contractService";
 import { setProofUploadSigner } from "../services/ipfsService";
 import { fetchAllUserProfiles, saveUserProfile } from "../services/profileService";
@@ -43,18 +41,18 @@ export interface LocalDemoAccount {
 export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
   {
     index: 0,
-    roleLabel: "Platform Admin (Approvals · Beneficiary KYC · Pause · Multisig #1)",
+    roleLabel: "Platform Admin (Approvals · Statement Review · Pause · Multisig #1)",
     role: "admin",
     shortRole: "Admin",
-    description: "Approves campaigns, endorses invoices, resolves flags & pauses",
+    description: "Approves campaigns, reviews estimates & statements, resolves flags",
     address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
   },
   {
     index: 9,
-    roleLabel: "Compliance Co-Admin (Vendor KYC · Multisig #2)",
+    roleLabel: "Compliance Co-Admin (Recipient KYC · Multisig #2)",
     role: "admin",
     shortRole: "Admin",
-    description: "Attests Vendors independently & co-signs 2-of-2 Multisig",
+    description: "Verifies recipients independently & co-signs 2-of-2 Multisig",
     address: "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
   },
   {
@@ -62,7 +60,7 @@ export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
     roleLabel: "Charity Organizer",
     role: "organizer",
     shortRole: "Organizer",
-    description: "Manage campaigns & itemized invoices",
+    description: "Manages campaigns & submits estimates",
     address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
   },
   {
@@ -70,7 +68,7 @@ export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
     roleLabel: "Donor 1 (Alice)",
     role: "donor",
     shortRole: "Donor",
-    description: "60% voting power on Campaign #1",
+    description: "60% voting power on Campaigns #1 and #6",
     address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
   },
   {
@@ -78,39 +76,39 @@ export const LOCAL_DEMO_ACCOUNTS: LocalDemoAccount[] = [
     roleLabel: "Donor 2 (Bob)",
     role: "donor",
     shortRole: "Donor",
-    description: "40% voting power on Campaign #1",
+    description: "40% voting power on Campaigns #1 and #6",
     address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
   },
   {
     index: 4,
-    roleLabel: "Beneficiary 1 (Red Cross)",
+    roleLabel: "Recipient: Local Red Cross",
     role: "recipient",
     shortRole: "Recipient",
-    description: "Accepts consent & signs EIP-712 delivery",
+    description: "Campaign #1 — milestone 1 paid and settled",
     address: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
   },
   {
     index: 5,
-    roleLabel: "Beneficiary 2 (School Board)",
+    roleLabel: "Recipient: Ban X School Board",
     role: "recipient",
     shortRole: "Recipient",
-    description: "Confirms M2 & Campaign #4 consent",
+    description: "Campaign #6 statement in review; #4 consent pending",
     address: "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
   },
   {
     index: 6,
-    roleLabel: "Vendor 1 (Relief Logistics)",
+    roleLabel: "Recipient: Rural Health Unit",
     role: "recipient",
     shortRole: "Recipient",
-    description: "Verified supplier signing M1 invoices",
+    description: "Campaign #5 (USDC), fundraising",
     address: "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
   },
   {
     index: 7,
-    roleLabel: "Vendor 2 (Highland Builders)",
+    roleLabel: "Recipient: Village Water Committee",
     role: "recipient",
     shortRole: "Recipient",
-    description: "Verified contractor signing M2 invoices",
+    description: "Campaign #2, fundraising",
     address: "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955",
   },
   {
@@ -157,13 +155,10 @@ interface Web3ContextValue {
   writeTimelock: Contract | null;
   readUsdc: Contract | null;
   writeUsdc: Contract | null;
-  readVouchers: Contract | null;
-  writeVouchers: Contract | null;
   contractAddress: string | null;
   registryAddress: string | null;
   timelockAddress: string | null;
   usdcAddress: string | null;
-  voucherAddress: string | null;
   isConnected: boolean;
   isMetaMaskAvailable: boolean;
   isAdmin: boolean;
@@ -314,10 +309,7 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
           }
           const msMap = await fetchAllMilestonesByCampaign(contract, campaigns);
           const isAssigned = Object.values(msMap).some((list) =>
-            list.some(
-              (m) =>
-                m.vendor.toLowerCase() === lower || m.beneficiary.toLowerCase() === lower
-            )
+            list.some((m) => m.recipient.toLowerCase() === lower)
           );
           if (isAssigned) {
             setDetectedOnChainRole("recipient");
@@ -600,7 +592,6 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
   const registryAddress = useMemo(() => getRegistryAddress(chainId), [chainId]);
   const timelockAddress = useMemo(() => getTimelockAddress(chainId), [chainId]);
   const usdcAddress = useMemo(() => getUsdcAddress(chainId), [chainId]);
-  const voucherAddress = useMemo(() => getVoucherAddress(chainId), [chainId]);
 
   const readContract = useMemo(
     () => (provider ? getTrustFundContract(chainId, provider) : null),
@@ -634,15 +625,6 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     () => (signer ? getUsdcContract(chainId, signer) : null),
     [chainId, signer]
   );
-  const readVouchers = useMemo(
-    () => (provider ? getVoucherContract(chainId, provider) : null),
-    [chainId, provider]
-  );
-  const writeVouchers = useMemo(
-    () => (signer ? getVoucherContract(chainId, signer) : null),
-    [chainId, signer]
-  );
-
   const value: Web3ContextValue = {
     account,
     balanceEth,
@@ -660,13 +642,10 @@ export const Web3Provider: React.FC<{ children: React.ReactNode }> = ({ children
     writeTimelock,
     readUsdc,
     writeUsdc,
-    readVouchers,
-    writeVouchers,
     contractAddress,
     registryAddress,
     timelockAddress,
     usdcAddress,
-    voucherAddress,
     isConnected: Boolean(account),
     isMetaMaskAvailable,
     isAdmin,

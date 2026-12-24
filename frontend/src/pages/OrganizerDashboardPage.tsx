@@ -88,19 +88,15 @@ export const OrganizerDashboardPage: React.FC = () => {
         const goalMet = c.raisedAmount >= c.goalAmount;
 
         for (const ms of msList) {
-          const prevDisbursed = msList
+          const previousSettled = msList
             .slice(0, ms.id)
-            .every(
-              (prev) =>
-                prev.status === MilestoneStatus.Disbursed ||
-                prev.status === MilestoneStatus.Confirmed
-            );
+            .every((prev) => prev.status === MilestoneStatus.Confirmed);
           if (ms.status === MilestoneStatus.Approved) {
             actionItems.push({ campaign: c, milestone: ms, type: "release" });
           } else if (
             goalMet &&
             !hasVoting &&
-            prevDisbursed &&
+            previousSettled &&
             ms.status === MilestoneStatus.Locked &&
             availableEscrow >= ms.amount
           ) {
@@ -128,7 +124,7 @@ export const OrganizerDashboardPage: React.FC = () => {
         <h1 className="text-xl font-bold text-slate-900">Charity Organizer Console</h1>
         <p className="text-sm text-slate-500 max-w-md mx-auto">
           Connect your organization&rsquo;s wallet to manage fundraising campaigns, submit
-          milestone invoices, and release donor-approved funds to recipients.
+          milestone estimates, and release donor-approved funds to recipients.
         </p>
         <button
           onClick={connectWallet}
@@ -148,7 +144,7 @@ export const OrganizerDashboardPage: React.FC = () => {
             My Charity Campaigns
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Manage campaigns created by your organization, upload invoices, and trigger direct recipient payouts.
+            Submit estimates, release approved payouts to recipients, and follow their expense statements.
           </p>
         </div>
         <Link
@@ -227,7 +223,7 @@ export const OrganizerDashboardPage: React.FC = () => {
                     {getAssetSymbol(campaign.token)} to {milestone.recipientName}){" "}
                     {type === "release"
                       ? "is approved by donors and ready to disburse!"
-                      : "has sufficient escrow funds — submit invoice to open voting."}
+                      : "can open now. Submit an estimate to start donor voting."}
                   </span>
                 </div>
                 <Link
@@ -238,7 +234,7 @@ export const OrganizerDashboardPage: React.FC = () => {
                       : "bg-indigo-600 hover:bg-indigo-700"
                   }`}
                 >
-                  {type === "release" ? "Release Funds" : "Submit Invoice"}
+                  {type === "release" ? "Release Funds" : "Submit Estimate"}
                 </Link>
               </div>
             ))}

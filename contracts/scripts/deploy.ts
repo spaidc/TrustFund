@@ -8,7 +8,7 @@ async function main() {
   const chainId = network.config.chainId ?? 31337;
 
   console.log("====================================================");
-  console.log(`Deploying TrustFund v3.2 (P0 + P1 + P2) to: ${network.name} (chainId: ${chainId})`);
+  console.log(`Deploying TrustFund v4 to: ${network.name} (chainId: ${chainId})`);
   console.log(`Deployer: ${deployer.address}`);
   console.log("====================================================");
 
@@ -45,12 +45,6 @@ async function main() {
     usdcAddress = await mockUsdc.getAddress();
   }
 
-  // 4b. Deploy AidVoucher1155 (Closed-Loop ERC-1155 Last-Mile Humanitarian Vouchers)
-  const VoucherFactory = await ethers.getContractFactory("AidVoucher1155");
-  const voucherContract = await VoucherFactory.deploy(registryAddress);
-  await voucherContract.waitForDeployment();
-  const voucherAddress = await voucherContract.getAddress();
-
   // 5. Deploy GovernanceMultisigTimelock
   let owners: string[];
   let threshold: number;
@@ -85,23 +79,36 @@ async function main() {
   if (chainId === 31337 && signers.length >= 10) {
     const coAdmin = signers[9];
 
-    // 2-Admin Model (Four-Eyes / Separation of Duties + 2-of-2 Multisig Timelock):
-    // - Admin 1 (#0 Platform Admin): Beneficiary KYC, Campaign/Invoice Verification, Dispute Resolution, Emergency Pause, Multisig #1
-    // - Admin 2 (#9 Compliance Co-Admin): Vendor KYC (distinct verifiedBy), Multisig #2
+    // Four-eyes separation, enforced on-chain: whoever KYC-verified a recipient cannot
+    // endorse that recipient's estimate or review its expense statement.
+    // - #9 Compliance Co-Admin: recipient KYC, Multisig #2
+    // - #0 Platform Admin: campaign approval, estimate & statement review, disputes, pause, Multisig #1
     await (await registry.addEntityVerifier(coAdmin.address)).wait();
+    await (await registry.removeEntityVerifier(deployer.address)).wait();
     await (await registry.transferAdmin(timelockAddress)).wait();
 
-    console.log("Configured 2-Admin role separation on local network:");
-    console.log(`  Platform Admin      (#0): ${deployer.address} (Beneficiary KYC, Invoice Verifier, Pauser, Multisig #1)`);
-    console.log(`  Compliance Co-Admin (#9): ${coAdmin.address} (Vendor KYC, Multisig #2)`);
+    console.log("Configured role separation on local network:");
+    console.log(`  Platform Admin      (#0): ${deployer.address} (Campaign & Statement Verifier, Pauser, Multisig #1)`);
+    console.log(`  Compliance Co-Admin (#9): ${coAdmin.address} (Recipient KYC, Multisig #2)`);
     console.log(`  Admin (2/2 Multisig+TL):  ${timelockAddress} (delay=${minDelay}s)`);
+  } else {
+    const kycVerifier = (process.env.ENTITY_VERIFIER_ADDRESS || "").trim();
+    if (kycVerifier && kycVerifier.toLowerCase() !== deployer.address.toLowerCase()) {
+      await (await registry.addEntityVerifier(kycVerifier)).wait();
+      await (await registry.removeEntityVerifier(deployer.address)).wait();
+      console.log(`Recipient KYC role -> ${kycVerifier}; deployer keeps campaign & statement review.`);
+    } else {
+      console.warn(
+        "WARNING: ENTITY_VERIFIER_ADDRESS is not set. The deployer holds every role, so the contract " +
+          "will reject its approvals for any recipient it KYC-verified (SameAttestorNotAllowed)."
+      );
+    }
   }
 
   console.log(`RecipientRegistry  deployed at: ${registryAddress}`);
   console.log(`TrustFundLib       deployed at: ${libraryAddress}`);
   console.log(`TrustFund          deployed at: ${charityAddress}`);
   console.log(`MockUSDC (6 dec)   deployed at: ${usdcAddress}`);
-  console.log(`AidVoucher1155     deployed at: ${voucherAddress}`);
   console.log(`GovernanceTimelock deployed at: ${timelockAddress}`);
   console.log(`Deployment Block:               ${deployBlock}`);
 
@@ -112,7 +119,6 @@ async function main() {
   const registryArtifact = await artifacts.readArtifact("RecipientRegistry");
   const timelockArtifact = await artifacts.readArtifact("GovernanceMultisigTimelock");
   const usdcArtifact = await artifacts.readArtifact("MockUSDC");
-  const voucherArtifact = await artifacts.readArtifact("AidVoucher1155");
 
   fs.writeFileSync(
     path.join(frontendAbiDir, "TrustFund.json"),
@@ -138,15 +144,6 @@ async function main() {
     path.join(frontendAbiDir, "MockUSDC.json"),
     JSON.stringify({ contractName: usdcArtifact.contractName, abi: usdcArtifact.abi }, null, 2)
   );
-  fs.writeFileSync(
-    path.join(frontendAbiDir, "AidVoucher1155.json"),
-    JSON.stringify(
-      { contractName: voucherArtifact.contractName, abi: voucherArtifact.abi },
-      null,
-      2
-    )
-  );
-
   const deploymentsPath = path.join(frontendAbiDir, "deployments.json");
   let deployments: Record<
     string,
@@ -156,7 +153,6 @@ async function main() {
       libraryAddress?: string;
       timelockAddress?: string;
       usdcAddress?: string;
-      voucherAddress?: string;
       networkName: string;
       deployedAt: string;
       deployTxHash: string;
@@ -178,7 +174,6 @@ async function main() {
     libraryAddress,
     timelockAddress,
     usdcAddress,
-    voucherAddress,
     networkName: network.name,
     deployedAt: new Date().toISOString(),
     deployTxHash: deployTx ? deployTx.hash : "",

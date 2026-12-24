@@ -44,7 +44,7 @@ const ROLE_NAV_ITEMS: Record<UserRole, Array<{ to: string; label: string }>> = {
     { to: "/", label: "Explore" },
   ],
   recipient: [
-    { to: "/recipient", label: "My Deliveries" },
+    { to: "/recipient", label: "Payouts & Statements" },
     { to: "/", label: "Campaigns" },
   ],
   admin: [

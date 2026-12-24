@@ -53,12 +53,12 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
 
   const slices = [
     {
-      name: "Confirmed Delivered",
+      name: "Settled with statement",
       value: Number(ethers.formatUnits(confirmedWei, dec)),
       color: "#10b981",
     },
     {
-      name: "Disbursed (Pending Confirm)",
+      name: "Paid, not settled yet",
       value: Number(ethers.formatUnits(disbursedPendingWei, dec)),
       color: "#0284c7",
     },
@@ -101,6 +101,8 @@ export const FundLifecycleDonut: React.FC<FundLifecycleDonutProps> = ({
                   innerRadius={56}
                   outerRadius={82}
                   paddingAngle={2}
+                  // The entry animation restarts on every parent re-render and leaves the ring empty
+                  isAnimationActive={false}
                 >
                   {slices.map((entry) => (
                     <Cell key={entry.name} fill={entry.color} />
@@ -190,7 +192,7 @@ export const DonorVotingPowerChart: React.FC<{
       ) : (
         <div className="h-52 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data} layout="vertical" margin={{ left: 10, right: 20, top: 5, bottom: 5 }}>
+            <BarChart data={data} layout="vertical" margin={{ left: 10, right: 20, top: 22, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
               <XAxis
                 type="number"
@@ -224,7 +226,7 @@ export const DonorVotingPowerChart: React.FC<{
                   fontSize: 10,
                 }}
               />
-              <Bar dataKey="votingPower" fill="#0ea5e9" radius={[0, 6, 6, 0]} barSize={20} />
+              <Bar dataKey="votingPower" fill="#0ea5e9" radius={[0, 6, 6, 0]} barSize={20} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -300,6 +302,7 @@ export const CumulativeDonationsChart: React.FC<{
               />
               <Area
                 type="monotone"
+                isAnimationActive={false}
                 dataKey="cumulativeAmt"
                 stroke="#059669"
                 strokeWidth={2.5}

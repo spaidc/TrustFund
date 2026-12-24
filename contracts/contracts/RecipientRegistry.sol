@@ -5,26 +5,21 @@ import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 
 /**
  * @title RecipientRegistry
- * @notice On-chain identity registry for verified Vendors (suppliers/contractors) and
- *         Beneficiaries (schools, local Red Cross units, communes), with separated
- *         least-privilege roles:
+ * @notice On-chain identity registry of verified Recipients: the organisations (schools, local
+ *         Red Cross units, commune committees, clinics) that receive escrow payouts and must
+ *         account for how the money was spent. Separated least-privilege roles:
  *           - DEFAULT_ADMIN_ROLE: governance (intended for GovernanceMultisigTimelock)
  *           - ENTITY_VERIFIER_ROLE: KYC onboarding, approvals, revocations
- *           - INVOICE_VERIFIER_ROLE: campaign approval, invoice endorsement, dispute resolution
+ *           - INVOICE_VERIFIER_ROLE: campaign approval, budget endorsement, expense statement
+ *             review, dispute resolution (never for a recipient the same account KYC-verified)
  *           - PAUSER_ROLE: emergency protocol pause/unpause
- *           - PROTOCOL_ROLE: TrustFund automatic suspension on overdue/unconfirmed deliveries
+ *           - PROTOCOL_ROLE: TrustFund automatic suspension when a statement is overdue
  */
 contract RecipientRegistry is AccessControl {
     bytes32 public constant ENTITY_VERIFIER_ROLE = keccak256("ENTITY_VERIFIER_ROLE");
     bytes32 public constant INVOICE_VERIFIER_ROLE = keccak256("INVOICE_VERIFIER_ROLE");
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     bytes32 public constant PROTOCOL_ROLE = keccak256("PROTOCOL_ROLE");
-
-    enum EntityType {
-        Vendor,
-        Beneficiary,
-        Both
-    }
 
     enum ApplicationStatus {
         None,
@@ -37,7 +32,6 @@ contract RecipientRegistry is AccessControl {
         address wallet;
         string orgName;
         string category;
-        EntityType entityType;
         string legalDocCID;
         bytes32 legalDocHash;
         address verifiedBy;
@@ -87,7 +81,6 @@ contract RecipientRegistry is AccessControl {
         address indexed wallet,
         string orgName,
         string category,
-        EntityType entityType,
         string legalDocCID,
         bytes32 legalDocHash,
         uint256 timestamp
@@ -97,7 +90,6 @@ contract RecipientRegistry is AccessControl {
         address indexed wallet,
         string orgName,
         string category,
-        EntityType entityType,
         string legalDocCID,
         bytes32 legalDocHash,
         address indexed verifiedBy,
@@ -292,7 +284,6 @@ contract RecipientRegistry is AccessControl {
     function applyForVerification(
         string calldata orgName,
         string calldata category,
-        EntityType entityType,
         string calldata legalDocCID,
         bytes32 legalDocHash
     ) external {
@@ -311,7 +302,6 @@ contract RecipientRegistry is AccessControl {
             wallet: msg.sender,
             orgName: orgName,
             category: category,
-            entityType: entityType,
             legalDocCID: legalDocCID,
             legalDocHash: legalDocHash,
             verifiedBy: address(0),
@@ -325,7 +315,6 @@ contract RecipientRegistry is AccessControl {
             msg.sender,
             orgName,
             category,
-            entityType,
             legalDocCID,
             legalDocHash,
             block.timestamp
@@ -347,7 +336,6 @@ contract RecipientRegistry is AccessControl {
             wallet,
             e.orgName,
             e.category,
-            e.entityType,
             e.legalDocCID,
             e.legalDocHash,
             msg.sender,
@@ -380,7 +368,6 @@ contract RecipientRegistry is AccessControl {
         address wallet,
         string calldata orgName,
         string calldata category,
-        EntityType entityType,
         string calldata legalDocCID,
         bytes32 legalDocHash
     ) external onlyRole(ENTITY_VERIFIER_ROLE) {
@@ -399,7 +386,6 @@ contract RecipientRegistry is AccessControl {
             wallet: wallet,
             orgName: orgName,
             category: category,
-            entityType: entityType,
             legalDocCID: legalDocCID,
             legalDocHash: legalDocHash,
             verifiedBy: msg.sender,
@@ -413,7 +399,6 @@ contract RecipientRegistry is AccessControl {
             wallet,
             orgName,
             category,
-            entityType,
             legalDocCID,
             legalDocHash,
             msg.sender,
@@ -447,81 +432,26 @@ contract RecipientRegistry is AccessControl {
     }
 
     // =========================================================================
-    // Protocol Cross-Verification Views (Consolidated for Gas & Bytecode)
+    // Protocol Views
     // =========================================================================
 
-    /**
-     * @notice Validates a Vendor/Beneficiary milestone pair in a single call.
-     * @return code 0=OK, 1=VendorNotVerified, 2=BeneficiaryNotVerified,
-     *              3=DualRoleEntityNotAllowed, 4=SameAttestorNotAllowed, 5=Unauthorized
-     * @return culprit Offending address for custom error reporting
-     */
-    function checkMilestonePair(address vendor, address beneficiary)
+    function isActiveRecipient(address wallet) external view returns (bool) {
+        return _entities[wallet].active;
+    }
+
+    /// @return active Whether the wallet is a KYC-verified, non-suspended recipient
+    /// @return verifiedBy Entity verifier who attested it (used for the four-eyes rule)
+    function getRecipientStatus(address wallet)
         external
         view
-        returns (uint8 code, address culprit)
+        returns (bool active, address verifiedBy)
     {
-        RegisteredEntity storage v = _entities[vendor];
-        if (!v.active || v.entityType == EntityType.Beneficiary) return (1, vendor);
-        if (v.entityType == EntityType.Both) return (3, vendor);
-
-        RegisteredEntity storage b = _entities[beneficiary];
-        if (!b.active || b.entityType == EntityType.Vendor) return (2, beneficiary);
-        if (b.entityType == EntityType.Both) return (3, beneficiary);
-
-        if (v.verifiedBy == address(0) || b.verifiedBy == address(0)) return (5, address(0));
-        if (v.verifiedBy == b.verifiedBy) return (4, v.verifiedBy);
-        return (0, address(0));
-    }
-
-    /**
-     * @notice Validates an Invoice Verifier endorsing a milestone invoice:
-     *         must hold INVOICE_VERIFIER_ROLE, vendor & beneficiary must be active single-role entities,
-     *         and endorser must NOT be the entity attestor of the Vendor (who receives the funds).
-     */
-    function checkEndorsement(address vendor, address beneficiary, address endorser)
-        external
-        view
-        returns (uint8 code, address culprit)
-    {
-        if (!hasRole(INVOICE_VERIFIER_ROLE, endorser)) return (5, endorser);
-        RegisteredEntity storage v = _entities[vendor];
-        if (!v.active || v.entityType == EntityType.Beneficiary) return (1, vendor);
-        if (v.entityType == EntityType.Both) return (3, vendor);
-
-        RegisteredEntity storage b = _entities[beneficiary];
-        if (!b.active || b.entityType == EntityType.Vendor) return (2, beneficiary);
-        if (b.entityType == EntityType.Both) return (3, beneficiary);
-
-        if (endorser == v.verifiedBy) {
-            return (4, endorser);
-        }
-        return (0, address(0));
-    }
-
-    function isActiveVendor(address wallet) external view returns (bool) {
         RegisteredEntity storage e = _entities[wallet];
-        return e.active && (e.entityType == EntityType.Vendor || e.entityType == EntityType.Both);
-    }
-
-    function isActiveBeneficiary(address wallet) external view returns (bool) {
-        RegisteredEntity storage e = _entities[wallet];
-        return
-            e.active &&
-            (e.entityType == EntityType.Beneficiary || e.entityType == EntityType.Both);
+        return (e.active, e.verifiedBy);
     }
 
     function getEntityVerifier(address wallet) external view returns (address) {
         return _entities[wallet].verifiedBy;
-    }
-
-    function getEntityRoleAndVerifier(address wallet)
-        external
-        view
-        returns (bool active, EntityType entityType, address verifiedBy)
-    {
-        RegisteredEntity storage e = _entities[wallet];
-        return (e.active, e.entityType, e.verifiedBy);
     }
 
     function getEntity(address wallet) external view returns (RegisteredEntity memory) {

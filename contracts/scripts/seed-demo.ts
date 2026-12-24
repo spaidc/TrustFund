@@ -4,29 +4,142 @@ import * as path from "path";
 import * as crypto from "crypto";
 
 const STORAGE_DIR = path.resolve(__dirname, "../../storage/proofs");
+const SAMPLE_PROOF_DIR = path.resolve(__dirname, "../../docs/sample-proofs");
+const DAY = 24 * 60 * 60;
 
-function storeStructuredProof(fileName: string, payload: unknown): { cid: string; hash: string } {
+// Illustrative rates, used only to show the VND amount printed on the sample invoices.
+const VND_PER_UNIT = { ETH: 80_000_000, USDC: 26_000 };
+
+interface StoredProof {
+  cid: string;
+  hash: string;
+}
+
+function storeProof(fileName: string, content: Buffer, mimeType: string): StoredProof {
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
-  const content = Buffer.from(JSON.stringify(payload, null, 2), "utf-8");
   const hash = "0x" + crypto.createHash("sha256").update(content).digest("hex");
   const cid = `proof-${hash.slice(2, 18)}`;
-
   fs.writeFileSync(path.join(STORAGE_DIR, `${cid}.bin`), content);
   fs.writeFileSync(
     path.join(STORAGE_DIR, `${cid}.meta.json`),
     JSON.stringify(
-      {
-        cid,
-        fileName,
-        mimeType: "application/json",
-        sha256Hash: hash,
-        uploadedAt: new Date().toISOString(),
-      },
+      { cid, fileName, mimeType, sha256Hash: hash, uploadedAt: new Date().toISOString() },
       null,
       2
     )
   );
   return { cid, hash };
+}
+
+function storeStructuredProof(fileName: string, payload: unknown): StoredProof {
+  return storeProof(
+    fileName,
+    Buffer.from(JSON.stringify(payload, null, 2), "utf-8"),
+    "application/json"
+  );
+}
+
+/** Minimal one-page PDF, so every seeded invoice line has a real file to open and hash. */
+function buildPdf(lines: string[]): Buffer {
+  const esc = (s: string) => s.replace(/[\\()]/g, "\\$&");
+  const text = lines
+    .map((l, i) => `${i === 0 ? "" : "T* "}(${esc(l)}) Tj`)
+    .join("\n");
+  const stream = `BT /F1 12 Tf 18 TL 56 780 Td\n${text}\nET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets = objects.map((body, i) => {
+    const at = out.length;
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xrefAt = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+type Asset = "ETH" | "USDC";
+
+interface SeedInvoice {
+  description: string;
+  docType: "e_invoice" | "receipt";
+  sellerName: string;
+  // The seeded tax IDs all fail the official check digit, so none can belong to a real company.
+  sellerTaxId?: string;
+  invoiceSerial?: string;
+  invoiceNumber: string;
+  amount: string;
+}
+
+/** Builds a statement whose lines each carry a PDF; the file hashes sit inside the hashed JSON. */
+function storeStatement(
+  fileName: string,
+  asset: Asset,
+  invoiceDate: string,
+  buyer: string,
+  header: {
+    receivedAmount: string;
+    totalSpent: string;
+    location: string;
+    beneficiariesReached: number;
+    unitLabel: string;
+    notes: string;
+  },
+  invoices: SeedInvoice[]
+): StoredProof {
+  const lineItems = invoices.map((inv) => {
+    const amountVnd = Math.round(Number(inv.amount) * VND_PER_UNIT[asset]);
+    const pdf = buildPdf([
+      inv.docType === "e_invoice" ? "VAT INVOICE (HOA DON GTGT)" : "PAYMENT RECEIPT",
+      "SAMPLE FOR A COURSE DEMO - NOT A REAL TAX DOCUMENT",
+      "",
+      ...(inv.invoiceSerial ? [`Serial: ${inv.invoiceSerial}`] : []),
+      `Number: ${inv.invoiceNumber}`,
+      `Date: ${invoiceDate}`,
+      `Seller: ${inv.sellerName}`,
+      ...(inv.sellerTaxId ? [`Seller tax ID: ${inv.sellerTaxId}`] : []),
+      `Buyer: ${buyer}`,
+      "",
+      inv.description,
+      `Total: ${amountVnd.toLocaleString("en-US")} VND  (${inv.amount} ${asset})`,
+    ]);
+    const name = `${inv.docType === "e_invoice" ? "invoice" : "receipt"}-${inv.invoiceNumber}.pdf`;
+    const stored = storeProof(name, pdf, "application/pdf");
+    return {
+      description: inv.description,
+      docType: inv.docType,
+      sellerName: inv.sellerName,
+      sellerTaxId: inv.sellerTaxId ?? "",
+      invoiceSerial: inv.invoiceSerial ?? "",
+      invoiceNumber: inv.invoiceNumber,
+      invoiceDate,
+      amount: inv.amount,
+      amountVnd,
+      attachment: { cid: stored.cid, sha256: stored.hash, name },
+    };
+  });
+  return storeStructuredProof(fileName, {
+    type: "expense_statement",
+    preparedBy: buyer,
+    location: header.location,
+    statementDate: invoiceDate,
+    asset,
+    receivedAmount: header.receivedAmount,
+    totalSpent: header.totalSpent,
+    exchangeRateNote: `Illustrative demo rate: 1 ${asset} = ${VND_PER_UNIT[asset].toLocaleString("en-US")} VND`,
+    lineItems,
+    beneficiariesReached: header.beneficiariesReached,
+    unitLabel: header.unitLabel,
+    notes: header.notes,
+  });
 }
 
 async function main() {
@@ -35,155 +148,146 @@ async function main() {
   if (!fs.existsSync(deploymentsPath)) {
     throw new Error("deployments.json not found. Run deploy:local first!");
   }
-
-  const deployments = JSON.parse(fs.readFileSync(deploymentsPath, "utf-8"));
-  const deployment = deployments[chainId];
-  if (!deployment?.address || !deployment?.registryAddress) {
-    throw new Error(`Missing v3 deployment for chainId ${chainId}`);
+  const deployment = JSON.parse(fs.readFileSync(deploymentsPath, "utf-8"))[chainId];
+  if (!deployment?.address || !deployment?.registryAddress || !deployment?.usdcAddress) {
+    throw new Error(`Missing TrustFund v4 deployment for chainId ${chainId}`);
   }
 
   const [
-    platformAdmin,   // #0 Platform Admin (Beneficiary KYC, Invoice Verifier, Pauser, Multisig #1)
-    organizer,       // #1 Charity Organizer
-    donor1,          // #2 Donor 1 (Alice)
-    donor2,          // #3 Donor 2 (Bob)
-    beneficiary1,    // #4 Local Red Cross Relief Unit
-    beneficiary2,    // #5 Ban X Primary School Board
-    vendor1,         // #6 Central Relief Logistics Supplier
-    vendor2,         // #7 Highland Builders & School Supply Co.
-    applicant,       // #8 Pending Verification Applicant (Mekong Community Clinic)
-    coAdmin,         // #9 Compliance Co-Admin (Vendor KYC, Multisig #2)
+    platformAdmin, // #0 Campaign & Statement Verifier, Pauser, Multisig #1
+    organizer,     // #1 Charity Organizer
+    donor1,        // #2 Donor 1 (Alice)
+    donor2,        // #3 Donor 2 (Bob)
+    redCross,      // #4 Local Red Cross Relief Unit
+    school,        // #5 Ban X Primary School Board
+    healthUnit,    // #6 Rural Health Outreach Unit
+    waterGroup,    // #7 Highland Village Water Committee
+    applicant,     // #8 Pending applicant (Mekong Rural Health Clinic)
+    coAdmin,       // #9 Compliance Co-Admin: recipient KYC, Multisig #2
   ] = await ethers.getSigners();
 
   const registry = await ethers.getContractAt("RecipientRegistry", deployment.registryAddress);
   const trustFund = await ethers.getContractAt("TrustFund", deployment.address);
+  const usdc = await ethers.getContractAt("MockUSDC", deployment.usdcAddress);
 
-  const eip712Domain = {
-    name: "TrustFund",
-    version: "3.1",
-    chainId: Number(chainId),
-    verifyingContract: deployment.address,
-  };
-  const INVOICE_TYPES = {
-    InvoiceClaim: [
-      { name: "campaignId", type: "uint256" },
-      { name: "milestoneId", type: "uint256" },
-      { name: "voteRound", type: "uint256" },
-      { name: "requestedAmount", type: "uint256" },
-      { name: "vendor", type: "address" },
-      { name: "beneficiary", type: "address" },
-      { name: "proofHash", type: "bytes32" },
-      { name: "deadline", type: "uint256" },
-    ],
-  };
-  const DELIVERY_TYPES = {
-    DeliveryConfirmation: [
-      { name: "campaignId", type: "uint256" },
-      { name: "milestoneId", type: "uint256" },
-      { name: "vendor", type: "address" },
-      { name: "beneficiary", type: "address" },
-      { name: "disbursedAmount", type: "uint256" },
-      { name: "deliveryProofHash", type: "bytes32" },
-      { name: "deadline", type: "uint256" },
-    ],
+  const eth = ethers.parseEther;
+  const usd = (v: string) => ethers.parseUnits(v, 6);
+  const today = new Date(((await ethers.provider.getBlock("latest"))?.timestamp ?? 0) * 1000)
+    .toISOString()
+    .slice(0, 10);
+
+  const signAndSubmitStatement = async (
+    recipient: typeof redCross,
+    campaignId: number,
+    milestoneId: number,
+    spentAmount: bigint,
+    proof: StoredProof
+  ) => {
+    const m = (await trustFund.getCampaignMilestones(campaignId))[milestoneId];
+    const deadline = BigInt(((await ethers.provider.getBlock("latest"))?.timestamp ?? 0) + 3600);
+    const signature = await recipient.signTypedData(
+      {
+        name: "TrustFund",
+        version: "4.0",
+        chainId: Number(chainId),
+        verifyingContract: deployment.address,
+      },
+      {
+        ExpenseStatement: [
+          { name: "campaignId", type: "uint256" },
+          { name: "milestoneId", type: "uint256" },
+          { name: "statementRound", type: "uint256" },
+          { name: "recipient", type: "address" },
+          { name: "disbursedAmount", type: "uint256" },
+          { name: "spentAmount", type: "uint256" },
+          { name: "statementHash", type: "bytes32" },
+          { name: "deadline", type: "uint256" },
+        ],
+      },
+      {
+        campaignId: BigInt(campaignId),
+        milestoneId: BigInt(milestoneId),
+        statementRound: m.statementRound,
+        recipient: recipient.address,
+        disbursedAmount: m.disbursedAmount,
+        spentAmount,
+        statementHash: proof.hash,
+        deadline,
+      }
+    );
+    await (
+      await trustFund
+        .connect(recipient)
+        .submitStatement(
+          campaignId,
+          milestoneId,
+          spentAmount,
+          proof.cid,
+          proof.hash,
+          deadline,
+          signature
+        )
+    ).wait();
   };
 
-  console.log(`Seeding TrustFund v3.1 at ${deployment.address}...`);
+  console.log(`Seeding TrustFund v4 at ${deployment.address}...`);
 
   // -------------------------------------------------------------------------
-  // 1. Register Verified Beneficiaries & Vendors with Structured KYC JSON
+  // 1. Recipients (KYC by Compliance Co-Admin #9)
   // -------------------------------------------------------------------------
-  const kycBen1 = storeStructuredProof("kyc-red-cross.json", {
-    type: "entity_kyc",
-    orgName: "Local Red Cross Relief Unit",
-    entityRole: "Beneficiary",
-    registrationNumber: "VN-RC-2026-041",
-    jurisdiction: "Quang Tri Province, Vietnam",
-    verifiedDocuments: ["Charitable Organization Charter", "Provincial Relief Authorization"],
-  });
-  const kycBen2 = storeStructuredProof("kyc-ban-x-school.json", {
-    type: "entity_kyc",
-    orgName: "Ban X Primary School Board",
-    entityRole: "Beneficiary",
-    registrationNumber: "VN-EDU-2026-108",
-    jurisdiction: "Quang Binh Highland District, Vietnam",
-    verifiedDocuments: ["Ministry of Education School Charter", "Principal Appointment Decision"],
-  });
-  const kycVen1 = storeStructuredProof("kyc-central-logistics.json", {
-    type: "entity_kyc",
-    orgName: "Central Relief Logistics Supplier",
-    entityRole: "Vendor",
-    registrationNumber: "VN-TAX-0318492011",
-    jurisdiction: "Da Nang, Vietnam",
-    verifiedDocuments: ["Business License", "Food Safety Wholesale Certificate"],
-  });
-  const kycVen2 = storeStructuredProof("kyc-highland-builders.json", {
-    type: "entity_kyc",
-    orgName: "Highland Builders & School Supply Co.",
-    entityRole: "Vendor",
-    registrationNumber: "VN-TAX-0402918472",
-    jurisdiction: "Hue, Vietnam",
-    verifiedDocuments: ["Construction Contractor License", "VAT Tax Compliance Certificate"],
-  });
+  const recipients = [
+    {
+      signer: redCross,
+      orgName: "Local Red Cross Relief Unit",
+      category: "Disaster Relief",
+      registrationNumber: "DEMO-RC-041",
+      jurisdiction: "Quang Tri Province, Vietnam",
+      verifiedDocuments: ["Charitable organisation charter", "Provincial relief authorisation"],
+    },
+    {
+      signer: school,
+      orgName: "Ban X Primary School Board",
+      category: "Education",
+      registrationNumber: "DEMO-EDU-108",
+      jurisdiction: "Highland commune, Quang Tri Province, Vietnam",
+      verifiedDocuments: ["School establishment decision", "Principal appointment decision"],
+    },
+    {
+      signer: healthUnit,
+      orgName: "Rural Health Outreach Unit",
+      category: "Healthcare",
+      registrationNumber: "DEMO-MOH-215",
+      jurisdiction: "Dak Lak Province, Vietnam",
+      verifiedDocuments: ["Medical operating licence", "Provincial health department endorsement"],
+    },
+    {
+      signer: waterGroup,
+      orgName: "Highland Village Water Committee",
+      category: "Clean Water",
+      registrationNumber: "DEMO-WTR-077",
+      jurisdiction: "Son La Province, Vietnam",
+      verifiedDocuments: ["Commune decision establishing the committee", "Bank account confirmation"],
+    },
+  ];
+  for (const r of recipients) {
+    const { signer, category, ...kyc } = r;
+    const doc = storeStructuredProof(`kyc-${kyc.registrationNumber.toLowerCase()}.json`, {
+      type: "entity_kyc",
+      ...kyc,
+    });
+    await (
+      await registry
+        .connect(coAdmin)
+        .registerEntity(signer.address, kyc.orgName, category, doc.cid, doc.hash)
+    ).wait();
+  }
 
-  // EntityType: 0 = Vendor (attested by Compliance Co-Admin #9), 1 = Beneficiary (attested by Platform Admin #0)
-  await (
-    await registry
-      .connect(platformAdmin)
-      .registerEntity(
-        beneficiary1.address,
-        "Local Red Cross Relief Unit",
-        "Disaster Relief",
-        1,
-        kycBen1.cid,
-        kycBen1.hash
-      )
-  ).wait();
-  await (
-    await registry
-      .connect(platformAdmin)
-      .registerEntity(
-        beneficiary2.address,
-        "Ban X Primary School Board",
-        "Education",
-        1,
-        kycBen2.cid,
-        kycBen2.hash
-      )
-  ).wait();
-  await (
-    await registry
-      .connect(coAdmin)
-      .registerEntity(
-        vendor1.address,
-        "Central Relief Logistics Supplier",
-        "Disaster Relief",
-        0,
-        kycVen1.cid,
-        kycVen1.hash
-      )
-  ).wait();
-  await (
-    await registry
-      .connect(coAdmin)
-      .registerEntity(
-        vendor2.address,
-        "Highland Builders & School Supply Co.",
-        "Education",
-        0,
-        kycVen2.cid,
-        kycVen2.hash
-      )
-  ).wait();
-
-  // Seed 1 Pending Self-Registration Application for Admin Applications Queue
   const kycApplicant = storeStructuredProof("kyc-mekong-clinic-app.json", {
     type: "entity_kyc",
     orgName: "Mekong Rural Health Clinic",
-    entityRole: "Beneficiary",
-    registrationNumber: "VN-MOH-2026-882",
+    registrationNumber: "DEMO-MOH-882",
     jurisdiction: "Can Tho, Vietnam",
-    verifiedDocuments: ["Clinic Operating License", "Local Health Dept Endorsement"],
+    verifiedDocuments: ["Clinic operating licence", "Local health department endorsement"],
   });
   await (
     await registry
@@ -191,531 +295,498 @@ async function main() {
       .applyForVerification(
         "Mekong Rural Health Clinic",
         "Healthcare",
-        1,
         kycApplicant.cid,
         kycApplicant.hash
       )
   ).wait();
 
+  interface SeedMilestone {
+    title: string;
+    description: string;
+    amount: bigint;
+    recipient: typeof redCross;
+  }
+
+  /** Creates a campaign and records every recipient's consent. Returns the campaign id. */
+  const createCampaign = async (c: {
+    title: string;
+    description: string;
+    category: string;
+    token: string;
+    location: string;
+    targetBeneficiaries: string;
+    summary: string;
+    fundraisingDays: number;
+    executionDays: number;
+    milestones: SeedMilestone[];
+    withConsent?: boolean;
+  }): Promise<number> => {
+    const isEth = c.token === ethers.ZeroAddress;
+    const goal = c.milestones.reduce((sum, m) => sum + m.amount, 0n);
+    const label = (v: bigint) =>
+      isEth ? `${ethers.formatEther(v)} ETH` : `${ethers.formatUnits(v, 6)} USDC`;
+    const proposal = storeStructuredProof("campaign-proposal.json", {
+      type: "proposal",
+      title: c.title,
+      summary: c.summary,
+      location: c.location,
+      targetBeneficiaries: c.targetBeneficiaries,
+      budgetBreakdown: c.milestones.map((m) => ({ item: m.title, estimated: label(m.amount) })),
+    });
+    await (
+      await trustFund
+        .connect(organizer)
+        .createCampaign(
+          "Vietnam Hope Foundation",
+          c.title,
+          c.description,
+          c.category,
+          proposal.cid,
+          c.token,
+          goal,
+          c.fundraisingDays * DAY,
+          c.executionDays * DAY,
+          c.milestones.map((m) => ({
+            title: m.title,
+            description: m.description,
+            amount: m.amount,
+            recipient: m.recipient.address,
+          }))
+        )
+    ).wait();
+    const id = Number(await trustFund.campaignCount());
+    if (c.withConsent !== false) {
+      for (const [i, m] of c.milestones.entries()) {
+        await (await trustFund.connect(m.recipient).acceptMilestoneAssignment(id, i)).wait();
+      }
+    }
+    return id;
+  };
+
+  const approve = async (id: number, checks: string[], notes: string) => {
+    const dd = storeStructuredProof(`campaign${id}-due-diligence.json`, {
+      type: "due_diligence",
+      reviewedBy: "TrustFund Screening Committee",
+      checks: checks.map((label) => ({ label, passed: true })),
+      notes,
+    });
+    await (await trustFund.connect(platformAdmin).approveCampaign(id, dd.cid, dd.hash)).wait();
+  };
+
   // -------------------------------------------------------------------------
-  // 2. Structured Proof Bundles for Campaigns
+  // Campaign #1 (ETH): M1 paid and settled with an accepted statement; M2 is being voted on
   // -------------------------------------------------------------------------
-  const proposal1 = storeStructuredProof("campaign1-proposal.json", {
-    type: "proposal",
+  const c1 = await createCampaign({
     title: "Central Vietnam Flood Relief 2026 — Emergency Aid & School Reconstruction",
+    description:
+      "Donations stay in escrow. Each milestone goes straight to the recipient organisation, which must account for every invoice before the next milestone can open.",
+    category: "Disaster Relief",
+    token: ethers.ZeroAddress,
+    location: "Quang Tri Province",
+    targetBeneficiaries: "200 flood-affected households and 160 primary school students",
     summary:
-      "Two-phase emergency response pairing verified supply vendors with independent local beneficiaries for cross-verified delivery.",
-    location: "Quang Tri & Quang Binh Provinces",
-    targetBeneficiaries: "200 flood-affected households + 160 primary school students",
-    budgetBreakdown: [
-      { item: "200 Emergency Food & Clean Water Packages", estimatedEth: "0.40" },
-      { item: "Storm-proof Roofing & 40 Student Desks", estimatedEth: "0.60" },
+      "Two milestones: the local Red Cross buys and hands out relief packages, then the school board repairs the roof and replaces damaged desks.",
+    fundraisingDays: 14,
+    executionDays: 90,
+    milestones: [
+      {
+        title: "200 Emergency Food & Clean Water Packages",
+        description: "The Red Cross unit buys the supplies and hands them to 200 listed households.",
+        amount: eth("0.4"),
+        recipient: redCross,
+      },
+      {
+        title: "Ban X Primary School Roof & 40 Student Desks",
+        description: "The school board hires a local builder, replaces the roof and buys desks.",
+        amount: eth("0.6"),
+        recipient: school,
+      },
     ],
   });
-
-  const dd1 = storeStructuredProof("campaign1-due-diligence.json", {
-    type: "due_diligence",
-    reviewedBy: "TrustFund Screening Committee",
-    checks: [
-      { label: "Organizer identity & nonprofit registration verified", passed: true },
-      { label: "Vendors & Beneficiaries cross-checked in Registry", passed: true },
-      { label: "Beneficiary on-chain assignment consent confirmed", passed: true },
-      { label: "Itemized unit prices benchmarked against local market", passed: true },
+  await approve(
+    c1,
+    [
+      "Organizer identity and nonprofit registration checked",
+      "Both recipients are active in the Recipient Registry",
+      "Recipient consent recorded on-chain",
+      "Unit prices compared with local market prices",
     ],
-    notes: "All partner organizations independently verified via phone & official charter review.",
-  });
-
-  const invoice1 = storeStructuredProof("campaign1-m1-invoice.json", {
-    type: "invoice",
-    invoiceNumber: "INV-2026-001",
-    vendor: "Central Relief Logistics Supplier",
-    beneficiary: "Local Red Cross Relief Unit",
-    requestedEth: "0.38",
-    plannedEth: "0.40",
-    savingsNote: "Negotiated 5% bulk humanitarian discount — 0.02 ETH saved in escrow!",
-    lineItems: [
-      { description: "Rice (10kg bags) & Dry Rations", qty: 200, unitEth: "0.0011", subtotalEth: "0.22" },
-      { description: "Clean Drinking Water Cartons (24x500ml)", qty: 200, unitEth: "0.0005", subtotalEth: "0.10" },
-      { description: "First-Aid & Hygiene Kits", qty: 200, unitEth: "0.0003", subtotalEth: "0.06" },
-    ],
-  });
-
-  const delivery1 = storeStructuredProof("campaign1-m1-delivery.json", {
-    type: "delivery_impact",
-    confirmedBy: "Local Red Cross Relief Unit",
-    location: "Hai Lang Commune Cultural Center, Quang Tri",
-    deliveryDate: "2026-12-12",
-    beneficiariesReached: 200,
-    unitLabel: "flood-affected households",
-    itemsConfirmed: [
-      "200/200 rice & ration packages verified intact",
-      "200/200 drinking water cartons distributed",
-      "200/200 hygiene kits signed off by village representatives",
-    ],
-    notes: "Vendor delivered on schedule. Signed household distribution ledger archived on-site.",
-  });
-
-  const invoice2 = storeStructuredProof("campaign1-m2-invoice.json", {
-    type: "invoice",
-    invoiceNumber: "INV-2026-002",
-    vendor: "Highland Builders & School Supply Co.",
-    beneficiary: "Ban X Primary School Board",
-    requestedEth: "0.60",
-    plannedEth: "0.60",
-    savingsNote: "Standard turnkey quotation including delivery to highland site.",
-    lineItems: [
-      { description: "Galvanized Storm-Proof Roofing Sheets (m2)", qty: 180, unitEth: "0.0020", subtotalEth: "0.36" },
-      { description: "Solid Wood Student Desks & Benches (sets)", qty: 40, unitEth: "0.0045", subtotalEth: "0.18" },
-      { description: "Installation Labor & Mountain Transport", qty: 1, unitEth: "0.0600", subtotalEth: "0.06" },
-    ],
-  });
-
-  // Also save tampered copy in docs/sample-proofs/ for Tamper Checker demonstration
-  const sampleProofDir = path.resolve(__dirname, "../../docs/sample-proofs");
-  fs.mkdirSync(sampleProofDir, { recursive: true });
-  const origInvoice1Bytes = fs.readFileSync(path.join(STORAGE_DIR, `${invoice1.cid}.bin`), "utf-8");
-  fs.writeFileSync(path.join(sampleProofDir, "milestone1-invoice-original.json"), origInvoice1Bytes);
-  fs.writeFileSync(
-    path.join(sampleProofDir, "milestone1-invoice-TAMPERED.json"),
-    origInvoice1Bytes.replace('"requestedEth": "0.38"', '"requestedEth": "3.80"')
+    "Both recipient organisations were contacted directly and their charters reviewed."
   );
-
-  const DAY = 24 * 60 * 60;
-
-  // -------------------------------------------------------------------------
-  // Campaign #1: Active — Vendor paid 0.38 ETH (saved 0.02 ETH!), Beneficiary confirmed M1; M2 Voting
-  // -------------------------------------------------------------------------
   await (
-    await trustFund.connect(organizer).createCampaign(
-      "Vietnam Hope Foundation",
-      "Central Vietnam Flood Relief 2026 — Emergency Aid & School Reconstruction",
-      "Cross-verified flood response: smart contract escrow pays verified supply vendors directly while independent local beneficiaries confirm physical delivery on-chain.",
-      "Disaster Relief",
-      proposal1.cid,
-      ethers.ZeroAddress,
-      ethers.parseEther("1.0"),
-      14 * DAY,
-      90 * DAY,
-      [
-        {
-          title: "200 Emergency Food & Clean Water Packages",
-          description: "Vendor supplies 200 relief packages; Local Red Cross verifies handover to families.",
-          amount: ethers.parseEther("0.4"),
-          vendor: vendor1.address,
-          beneficiary: beneficiary1.address,
-        },
-        {
-          title: "Ban X Primary School Roof & 40 Student Desks",
-          description: "Contractor supplies & installs roof + desks; School Board confirms completion.",
-          amount: ethers.parseEther("0.6"),
-          vendor: vendor2.address,
-          beneficiary: beneficiary2.address,
-        },
-      ]
-    )
-  ).wait();
-
-  // Beneficiaries accept assignments (Consent!) before Platform Admin approves
-  await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(1, 0)).wait();
-  await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(1, 1)).wait();
-  await (await trustFund.connect(platformAdmin).approveCampaign(1, dd1.cid, dd1.hash)).wait();
-
-  // Donations: Donor 1 = 0.6 ETH (60%), Donor 2 = 0.4 ETH (40%)
-  await (
-    await trustFund
-      .connect(donor1)
-      .donate(1, "Hope families recover soon!", { value: ethers.parseEther("0.6") })
+    await trustFund.connect(donor1).donate(c1, "Hope families recover soon!", { value: eth("0.6") })
   ).wait();
   await (
     await trustFund
       .connect(donor2)
-      .donate(1, "For the children at Ban X Primary School.", { value: ethers.parseEther("0.4") })
+      .donate(c1, "For the children at Ban X Primary School.", { value: eth("0.4") })
   ).wait();
 
-  const latestBlock = await ethers.provider.getBlock("latest");
-  const sigDeadline = BigInt((latestBlock?.timestamp ?? Math.floor(Date.now() / 1000)) + 3600);
-
-  // M1: Vendor 1 signs EIP-712 InvoiceClaim (0.38 ETH), paid to VENDOR 1, Beneficiary 1 signs EIP-712 DeliveryConfirmation
-  const m1Amt = ethers.parseEther("0.38");
-  const m1VendorSig = await vendor1.signTypedData(eip712Domain, INVOICE_TYPES, {
-    campaignId: 1n,
-    milestoneId: 0n,
-    voteRound: 1n,
-    requestedAmount: m1Amt,
-    vendor: vendor1.address,
-    beneficiary: beneficiary1.address,
-    proofHash: invoice1.hash,
-    deadline: sigDeadline,
+  const estimate1 = storeStructuredProof("campaign1-m1-estimate.json", {
+    type: "estimate",
+    estimateNumber: "EST-2026-001",
+    recipient: "Local Red Cross Relief Unit",
+    asset: "ETH",
+    requestedAmount: "0.38",
+    plannedAmount: "0.4",
+    savingsNote: "A bulk discount on rice brings the request 0.02 ETH below the planned budget.",
+    lineItems: [
+      { description: "Rice, 5 kg bag", qty: 200, unitPrice: "0.0011", subtotal: "0.22" },
+      { description: "Drinking water, 2 x 5 L bottles", qty: 200, unitPrice: "0.0005", subtotal: "0.1" },
+      { description: "Soap and first-aid pack", qty: 200, unitPrice: "0.000225", subtotal: "0.045" },
+      { description: "Boat hire to flooded hamlets", qty: 1, unitPrice: "0.015", subtotal: "0.015" },
+    ],
   });
   await (
     await trustFund
       .connect(organizer)
-      .requestMilestoneRelease(1, 0, m1Amt, invoice1.cid, invoice1.hash, sigDeadline, m1VendorSig)
+      .requestMilestoneRelease(c1, 0, eth("0.38"), estimate1.cid, estimate1.hash)
   ).wait();
-  await (await trustFund.connect(donor1).voteMilestone(1, 0, true)).wait();
-  await (await trustFund.connect(organizer).releaseMilestoneFunds(1, 0)).wait();
+  await (await trustFund.connect(donor1).voteMilestone(c1, 0, true)).wait();
+  await (await trustFund.connect(organizer).releaseMilestoneFunds(c1, 0)).wait();
 
-  const m1BenSig = await beneficiary1.signTypedData(eip712Domain, DELIVERY_TYPES, {
-    campaignId: 1n,
-    milestoneId: 0n,
-    vendor: vendor1.address,
-    beneficiary: beneficiary1.address,
-    disbursedAmount: m1Amt,
-    deliveryProofHash: delivery1.hash,
-    deadline: sigDeadline,
-  });
+  const statement1 = storeStatement(
+    "campaign1-m1-statement.json",
+    "ETH",
+    today,
+    "Local Red Cross Relief Unit",
+    {
+      receivedAmount: "0.38",
+      totalSpent: "0.38",
+      location: "Commune cultural centre, Quang Tri Province",
+      beneficiariesReached: 200,
+      unitLabel: "flood-affected households",
+      notes: "Every household signed the handover list, which is kept at the commune office.",
+    },
+    [
+      {
+        description: "Rice, 5 kg bag x 200",
+        docType: "e_invoice",
+        sellerName: "Demo Rice Trading Co., Ltd",
+        sellerTaxId: "3200000020",
+        invoiceSerial: "1C26TRA",
+        invoiceNumber: "00000412",
+        amount: "0.22",
+      },
+      {
+        description: "Drinking water, 5 L bottle x 400",
+        docType: "e_invoice",
+        sellerName: "Demo Pure Water JSC",
+        sellerTaxId: "3200000013",
+        invoiceSerial: "1C26TPW",
+        invoiceNumber: "00001093",
+        amount: "0.1",
+      },
+      {
+        description: "Soap and first-aid pack x 200",
+        docType: "e_invoice",
+        sellerName: "Demo Medical Supplies Co., Ltd",
+        sellerTaxId: "3110000033",
+        invoiceSerial: "1C26TMS",
+        invoiceNumber: "00000077",
+        amount: "0.045",
+      },
+      {
+        description: "Boat hire to flooded hamlets, 2 days",
+        docType: "receipt",
+        sellerName: "Local boat owner (no e-invoice)",
+        invoiceNumber: "R-01",
+        amount: "0.015",
+      },
+    ]
+  );
+  await signAndSubmitStatement(redCross, c1, 0, eth("0.38"), statement1);
   await (
     await trustFund
-      .connect(beneficiary1)
-      .confirmReceipt(1, 0, delivery1.cid, delivery1.hash, sigDeadline, m1BenSig)
+      .connect(platformAdmin)
+      .reviewStatement(c1, 0, true, "4 documents checked; the total matches the payout.")
   ).wait();
 
-  // M2: Vendor 2 signs EIP-712 InvoiceClaim (0.60 ETH), Donor 2 voted (40%), Invoice Verifier (#10) endorsed!
-  const m2Amt = ethers.parseEther("0.60");
-  const m2VendorSig = await vendor2.signTypedData(eip712Domain, INVOICE_TYPES, {
-    campaignId: 1n,
-    milestoneId: 1n,
-    voteRound: 1n,
-    requestedAmount: m2Amt,
-    vendor: vendor2.address,
-    beneficiary: beneficiary2.address,
-    proofHash: invoice2.hash,
-    deadline: sigDeadline,
+  // Sample files for the Tamper Checker: the genuine statement and one with an inflated invoice
+  fs.mkdirSync(SAMPLE_PROOF_DIR, { recursive: true });
+  const statementText = fs.readFileSync(path.join(STORAGE_DIR, `${statement1.cid}.bin`), "utf-8");
+  const tampered = statementText.replace('"amount": "0.22"', '"amount": "2.20"');
+  if (tampered === statementText) throw new Error("Tampered sample was not produced");
+  fs.writeFileSync(path.join(SAMPLE_PROOF_DIR, "milestone1-statement-original.json"), statementText);
+  fs.writeFileSync(path.join(SAMPLE_PROOF_DIR, "milestone1-statement-TAMPERED.json"), tampered);
+
+  const estimate2 = storeStructuredProof("campaign1-m2-estimate.json", {
+    type: "estimate",
+    estimateNumber: "EST-2026-002",
+    recipient: "Ban X Primary School Board",
+    asset: "ETH",
+    requestedAmount: "0.6",
+    plannedAmount: "0.6",
+    lineItems: [
+      { description: "Galvanised roofing sheet (m2)", qty: 180, unitPrice: "0.002", subtotal: "0.36" },
+      { description: "Two-seat desk and bench set", qty: 20, unitPrice: "0.009", subtotal: "0.18" },
+      { description: "Installation labour and mountain transport", qty: 1, unitPrice: "0.06", subtotal: "0.06" },
+    ],
   });
   await (
     await trustFund
       .connect(organizer)
-      .requestMilestoneRelease(1, 1, m2Amt, invoice2.cid, invoice2.hash, sigDeadline, m2VendorSig)
+      .requestMilestoneRelease(c1, 1, eth("0.6"), estimate2.cid, estimate2.hash)
   ).wait();
-  await (await trustFund.connect(donor2).voteMilestone(1, 1, true)).wait();
-  await (await trustFund.connect(platformAdmin).verifierEndorseMilestone(1, 1)).wait();
+  await (await trustFund.connect(donor2).voteMilestone(c1, 1, true)).wait();
+  await (await trustFund.connect(platformAdmin).verifierEndorseMilestone(c1, 1)).wait();
 
   // -------------------------------------------------------------------------
-  // Campaign #2: Active Fundraising Campaign
+  // Campaign #2 (ETH): fundraising, 25% funded
   // -------------------------------------------------------------------------
-  const proposal2 = storeStructuredProof("campaign2-proposal.json", {
-    type: "proposal",
+  const c2 = await createCampaign({
     title: "Clean Solar Water Purifiers for Highland Villages",
-    summary: "Installing 5 solar-powered filtration stations for 350 remote highland residents.",
+    description:
+      "Five community solar water filtration stations, bought and maintained by the village water committee.",
+    category: "Clean Water",
+    token: ethers.ZeroAddress,
     location: "Son La Province",
     targetBeneficiaries: "350 highland residents",
-    budgetBreakdown: [
-      { item: "5 Solar Filtration Systems (Vendor)", estimatedEth: "1.20" },
-      { item: "On-Site Piping & Community Training", estimatedEth: "0.80" },
+    summary: "Five solar-powered filtration stations for 350 residents of remote villages.",
+    fundraisingDays: 21,
+    executionDays: 120,
+    milestones: [
+      {
+        title: "5 Solar Filtration Units",
+        description: "The water committee buys five certified solar filtration units.",
+        amount: eth("1.2"),
+        recipient: waterGroup,
+      },
+      {
+        title: "Piping, Installation & Training",
+        description: "The committee installs the stations and trains two caretakers per village.",
+        amount: eth("0.8"),
+        recipient: waterGroup,
+      },
     ],
   });
-  const dd2 = storeStructuredProof("campaign2-due-diligence.json", {
-    type: "due_diligence",
-    reviewedBy: "TrustFund Screening Committee",
-    checks: [
-      { label: "Site hydrological survey reviewed", passed: true },
-      { label: "Vendor quotation & Beneficiary consent verified", passed: true },
-    ],
-    notes: "Approved for public fundraising under All-or-Nothing policy.",
-  });
-
-  await (
-    await trustFund.connect(organizer).createCampaign(
-      "Vietnam Hope Foundation",
-      "Clean Solar Water Purifiers for Highland Villages",
-      "Installing 5 community-grade solar-powered water filtration stations with independent delivery confirmation by the local Red Cross.",
-      "Clean Water",
-      proposal2.cid,
-      ethers.ZeroAddress,
-      ethers.parseEther("2.0"),
-      21 * DAY,
-      120 * DAY,
-      [
-        {
-          title: "Solar Filtration Hardware Procurement",
-          description: "Vendor delivers 5 certified solar filtration units.",
-          amount: ethers.parseEther("1.2"),
-          vendor: vendor1.address,
-          beneficiary: beneficiary1.address,
-        },
-        {
-          title: "On-Site Installation & Training",
-          description: "Contractor installs stations; School Board verifies school tap connection.",
-          amount: ethers.parseEther("0.8"),
-          vendor: vendor2.address,
-          beneficiary: beneficiary2.address,
-        },
-      ]
-    )
-  ).wait();
-  await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(2, 0)).wait();
-  await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(2, 1)).wait();
-  await (await trustFund.connect(platformAdmin).approveCampaign(2, dd2.cid, dd2.hash)).wait();
+  await approve(
+    c2,
+    ["Site water survey reviewed", "Recipient consent and quotations checked"],
+    "Approved for public fundraising."
+  );
   await (
     await trustFund
       .connect(donor1)
-      .donate(2, "Clean water changes everything!", { value: ethers.parseEther("0.5") })
+      .donate(c2, "Clean water changes everything!", { value: eth("0.5") })
   ).wait();
 
   // -------------------------------------------------------------------------
-  // Campaign #3: Cancelled Campaign (Refundable Demo)
+  // Campaign #3 (ETH): cancelled, donors can claim refunds
   // -------------------------------------------------------------------------
-  const proposal3 = storeStructuredProof("campaign3-proposal.json", {
-    type: "proposal",
+  const c3 = await createCampaign({
     title: "Mobile Medical Clinic Van — Northern Border",
-    summary: "Outfitting a mobile diagnostic clinic van for remote border communes.",
-    location: "Ha Giang Province",
+    description:
+      "Cancelled after the vehicle quotation was withdrawn. Donors can claim their full contribution back from escrow.",
+    category: "Healthcare",
+    token: ethers.ZeroAddress,
+    location: "Tuyen Quang Province",
     targetBeneficiaries: "500 remote villagers",
-    budgetBreakdown: [{ item: "Diagnostic Outfitting", estimatedEth: "1.50" }],
+    summary: "Fitting out a mobile diagnostic clinic van for remote border communes.",
+    fundraisingDays: 10,
+    executionDays: 60,
+    milestones: [
+      {
+        title: "Medical Van Fit-out & Diagnostic Kits",
+        description: "The health unit fits out the van and buys the diagnostic kits.",
+        amount: eth("1.5"),
+        recipient: healthUnit,
+      },
+    ],
   });
-  const dd3 = storeStructuredProof("campaign3-due-diligence.json", {
-    type: "due_diligence",
-    reviewedBy: "TrustFund Screening Committee",
-    checks: [{ label: "Initial partner verification completed", passed: true }],
-    notes: "Later cancelled when equipment vendor withdrew quote.",
-  });
-  await (
-    await trustFund.connect(organizer).createCampaign(
-      "Vietnam Hope Foundation",
-      "Mobile Medical Clinic Van — Northern Border",
-      "Cancelled after third-party vehicle supplier withdrew quotation. 100% of donor funds are refundable on-chain.",
-      "Healthcare",
-      proposal3.cid,
-      ethers.ZeroAddress,
-      ethers.parseEther("1.5"),
-      10 * DAY,
-      60 * DAY,
-      [
-        {
-          title: "Medical Van Outfitting & Diagnostic Kits",
-          description: "Outfitting by vendor; confirmed by Local Red Cross.",
-          amount: ethers.parseEther("1.5"),
-          vendor: vendor1.address,
-          beneficiary: beneficiary1.address,
-        },
-      ]
-    )
-  ).wait();
-  await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(3, 0)).wait();
-  await (await trustFund.connect(platformAdmin).approveCampaign(3, dd3.cid, dd3.hash)).wait();
+  await approve(c3, ["Initial recipient checks completed"], "Approved for fundraising.");
   await (
     await trustFund
       .connect(donor1)
-      .donate(3, "Supporting mobile healthcare", { value: ethers.parseEther("0.3") })
+      .donate(c3, "Supporting mobile healthcare", { value: eth("0.3") })
   ).wait();
   await (
-    await trustFund
-      .connect(donor2)
-      .donate(3, "Wishing success", { value: ethers.parseEther("0.2") })
+    await trustFund.connect(donor2).donate(c3, "Wishing success", { value: eth("0.2") })
   ).wait();
   await (
     await trustFund
       .connect(platformAdmin)
-      .cancelCampaign(3, "Supplier failed compliance audit — 100% escrow refund unlocked.")
+      .cancelCampaign(c3, "The vehicle quotation was withdrawn; all donations are refundable.")
   ).wait();
 
   // -------------------------------------------------------------------------
-  // Campaign #4: Pending — Awaiting Beneficiary Consent (Demo Consent + Admin Approval!)
+  // Campaign #4 (ETH): pending, waiting for the recipient's consent, then approval
   // -------------------------------------------------------------------------
-  const proposal4 = storeStructuredProof("campaign4-proposal.json", {
-    type: "proposal",
-    title: "Winter Warm Coats & Textbooks for Sapa Students",
-    summary: "300 thermal winter jackets and textbook sets for highland primary students.",
-    location: "Lao Cai Province",
-    targetBeneficiaries: "300 primary school students",
-    budgetBreakdown: [{ item: "300 Jackets + Textbook Sets", estimatedEth: "0.80" }],
+  await createCampaign({
+    title: "Winter Coats & Textbooks for Ban X Students",
+    description: "A warm coat and a full textbook set for each of the 160 students at Ban X Primary School.",
+    category: "Education",
+    token: ethers.ZeroAddress,
+    location: "Quang Tri Province",
+    targetBeneficiaries: "160 primary school students",
+    summary: "160 winter coats and textbook sets, bought and handed out by the school board.",
+    fundraisingDays: 30,
+    executionDays: 60,
+    milestones: [
+      {
+        title: "160 Winter Coats & Textbook Sets",
+        description: "The school board buys the sets and hands them out class by class.",
+        amount: eth("0.8"),
+        recipient: school,
+      },
+    ],
+    withConsent: false,
+  });
+
+  // -------------------------------------------------------------------------
+  // Campaign #5 (USDC): fundraising, 60% funded
+  // -------------------------------------------------------------------------
+  await (await usdc.mint(donor1.address, usd("10000"))).wait();
+  await (await usdc.mint(donor2.address, usd("10000"))).wait();
+  const donateUsdc = async (donor: typeof donor1, id: number, amount: string, message: string) => {
+    await (await usdc.connect(donor).approve(deployment.address, usd(amount))).wait();
+    await (await trustFund.connect(donor).donateToken(id, usd(amount), message)).wait();
+  };
+
+  const c5 = await createCampaign({
+    title: "Maternal Health Diagnostics — USDC Escrow",
+    description:
+      "Held in USDC, so equipment prices do not move with the ETH price between donation and payout.",
+    category: "Healthcare",
+    token: deployment.usdcAddress,
+    location: "Dak Lak Province",
+    targetBeneficiaries: "400 expectant mothers",
+    summary: "A portable ultrasound unit and prenatal kits for commune health stations.",
+    fundraisingDays: 21,
+    executionDays: 90,
+    milestones: [
+      {
+        title: "Portable Ultrasound Unit",
+        description: "The health unit buys and installs one portable ultrasound unit.",
+        amount: usd("1200"),
+        recipient: healthUnit,
+      },
+      {
+        title: "Sterilisation & Prenatal Kits",
+        description: "The health unit buys the kits and distributes them to commune stations.",
+        amount: usd("800"),
+        recipient: healthUnit,
+      },
+    ],
+  });
+  await approve(
+    c5,
+    ["USDC address matches the registry allowlist", "Recipient consent and medical licence checked"],
+    "Approved for stablecoin fundraising."
+  );
+  await donateUsdc(donor1, c5, "1200", "For safer births in the highlands.");
+
+  // -------------------------------------------------------------------------
+  // Campaign #6 (USDC): fully funded, M1 paid, statement filed and WAITING FOR REVIEW
+  // -------------------------------------------------------------------------
+  const c6 = await createCampaign({
+    title: "School Kitchen & Meals for Ban X Boarding Students",
+    description:
+      "A working kitchen first, then one term of lunches. The second milestone opens only after the kitchen spending has been accepted.",
+    category: "Education",
+    token: deployment.usdcAddress,
+    location: "Quang Tri Province",
+    targetBeneficiaries: "60 boarding students",
+    summary: "Kitchen equipment and one term of hot lunches for 60 boarding students.",
+    fundraisingDays: 21,
+    executionDays: 90,
+    milestones: [
+      {
+        title: "School Kitchen Equipment",
+        description: "The school board buys stoves, a rice steamer, a refrigerator and shelves.",
+        amount: usd("900"),
+        recipient: school,
+      },
+      {
+        title: "One Term of Hot Lunches",
+        description: "The school board buys food weekly for 60 boarding students.",
+        amount: usd("600"),
+        recipient: school,
+      },
+    ],
+  });
+  await approve(
+    c6,
+    ["Kitchen quotations compared", "Recipient consent recorded on-chain"],
+    "Approved for stablecoin fundraising."
+  );
+  await donateUsdc(donor1, c6, "900", "Hot lunches matter.");
+  await donateUsdc(donor2, c6, "600", "Good luck to the school!");
+
+  const estimate6 = storeStructuredProof("campaign6-m1-estimate.json", {
+    type: "estimate",
+    estimateNumber: "EST-2026-006",
+    recipient: "Ban X Primary School Board",
+    asset: "USDC",
+    requestedAmount: "880",
+    plannedAmount: "900",
+    lineItems: [
+      { description: "Gas stove and rice steamer", qty: 2, unitPrice: "260", subtotal: "520" },
+      { description: "Refrigerator, 300 L", qty: 1, unitPrice: "280", subtotal: "280" },
+      { description: "Storage shelves made by a local carpenter", qty: 1, unitPrice: "80", subtotal: "80" },
+    ],
   });
   await (
-    await trustFund.connect(organizer).createCampaign(
-      "Vietnam Hope Foundation",
-      "Winter Warm Coats & Textbooks for Sapa Students",
-      "Providing 300 thermal winter jackets and full textbook sets for primary students in Lao Cai highlands before winter.",
-      "Education",
-      proposal4.cid,
-      ethers.ZeroAddress,
-      ethers.parseEther("0.8"),
-      30 * DAY,
-      60 * DAY,
-      [
-        {
-          title: "300 Thermal Jackets & Textbooks Bundle",
-          description: "Vendor supplies bundles; Ban X Primary School Board verifies delivery.",
-          amount: ethers.parseEther("0.8"),
-          vendor: vendor2.address,
-          beneficiary: beneficiary2.address,
-        },
-      ]
-    )
+    await trustFund
+      .connect(organizer)
+      .requestMilestoneRelease(c6, 0, usd("880"), estimate6.cid, estimate6.hash)
   ).wait();
+  await (await trustFund.connect(donor1).voteMilestone(c6, 0, true)).wait();
+  await (await trustFund.connect(organizer).releaseMilestoneFunds(c6, 0)).wait();
 
-  // -------------------------------------------------------------------------
-  // Campaign #5: Stablecoin (USDC) Demo Campaign (Zero ETH Volatility!)
-  // -------------------------------------------------------------------------
-  if (deployment.usdcAddress) {
-    const usdc = await ethers.getContractAt("MockUSDC", deployment.usdcAddress);
-    await (await usdc.mint(donor1.address, 10_000n * 1_000_000n)).wait();
-    await (await usdc.mint(donor2.address, 10_000n * 1_000_000n)).wait();
-
-    const proposal5 = storeStructuredProof("campaign5-usdc-proposal.json", {
-      type: "proposal",
-      title: "Maternal Health Diagnostics — USDC Stablecoin Escrow",
-      summary:
-        "Price-stable USD-denominated charity escrow using 6-decimal USDC so medical equipment quotes never fluctuate with ETH price.",
-      location: "Dak Lak Highland Commune",
-      targetBeneficiaries: "400 expectant mothers",
-      budgetBreakdown: [
-        { item: "Portable Ultrasound Unit (Vendor)", estimatedEth: "1200 USDC" },
-        { item: "Sterilization & Prenatal Kits", estimatedEth: "800 USDC" },
-      ],
-    });
-    const dd5 = storeStructuredProof("campaign5-usdc-dd.json", {
-      type: "due_diligence",
-      reviewedBy: "TrustFund Independent Invoice Verifier",
-      checks: [
-        { label: "USDC stablecoin address verified against Registry allowlist", passed: true },
-        { label: "Vendor & Beneficiary attested by distinct Entity Verifiers", passed: true },
-      ],
-      notes: "Approved for USD-pegged stablecoin fundraising.",
-    });
-
-    await (
-      await trustFund.connect(organizer).createCampaign(
-        "Vietnam Hope Foundation",
-        "Maternal Health Diagnostics — USDC Stablecoin Escrow",
-        "Price-stable charity escrow denominated in USDC (6 decimals) to eliminate cryptocurrency volatility between donation and vendor payout.",
-        "Healthcare",
-        proposal5.cid,
-        deployment.usdcAddress,
-        2_000n * 1_000_000n,
-        21 * DAY,
-        90 * DAY,
-        [
-          {
-            title: "Portable Ultrasound Unit",
-            description: "Medical supplier delivers unit; Red Cross confirms installation.",
-            amount: 1_200n * 1_000_000n,
-            vendor: vendor1.address,
-            beneficiary: beneficiary1.address,
-          },
-          {
-            title: "Sterilization & Prenatal Kits",
-            description: "Contractor delivers clinic kits; School Board confirms community handover.",
-            amount: 800n * 1_000_000n,
-            vendor: vendor2.address,
-            beneficiary: beneficiary2.address,
-          },
-        ]
-      )
-    ).wait();
-    await (await trustFund.connect(beneficiary1).acceptMilestoneAssignment(5, 0)).wait();
-    await (await trustFund.connect(beneficiary2).acceptMilestoneAssignment(5, 1)).wait();
-    await (await trustFund.connect(platformAdmin).approveCampaign(5, dd5.cid, dd5.hash)).wait();
-
-    await (await usdc.connect(donor1).approve(deployment.address, 1_200n * 1_000_000n)).wait();
-    await (
-      await trustFund
-        .connect(donor1)
-        .donateToken(5, 1_200n * 1_000_000n, "Stablecoin aid — zero FX risk!")
-    ).wait();
-
-    // -----------------------------------------------------------------------
-    // P3: Closed-Loop ERC-1155 Last-Mile Aid Voucher Program (WFP Model)
-    // -----------------------------------------------------------------------
-    if (deployment.voucherAddress) {
-      const voucher = await ethers.getContractAt("AidVoucher1155", deployment.voucherAddress);
-      const unitUsdc = 50n * 1_000_000n; // 50 USDC per household voucher
-      const maxSupply = 10n;
-      const totalVoucherFund = unitUsdc * maxSupply; // 500 USDC
-
-      await (await usdc.mint(organizer.address, totalVoucherFund)).wait();
-      await (await usdc.connect(organizer).approve(deployment.voucherAddress, totalVoucherFund)).wait();
-
-      const voucherMeta = storeStructuredProof("voucher-program-1.json", {
-        type: "proposal",
-        title: "Quang Tri Food & Clean Water Household Vouchers (50 USDC each)",
-        summary:
-          "Soulbound ERC-1155 vouchers redeemable exclusively at whitelisted local suppliers; supports gasless EIP-712 redemption.",
-        location: "Hai Lang District, Quang Tri",
-        targetBeneficiaries: "10 flood-affected households",
-      });
-
-      await (
-        await voucher
-          .connect(organizer)
-          .createProgram(
-            5,
-            deployment.usdcAddress,
-            unitUsdc,
-            maxSupply,
-            60 * DAY,
-            "Quang Tri Household Food Vouchers (50 USDC)",
-            "Disaster Relief",
-            voucherMeta.cid
-          )
-      ).wait();
-
-      await (
-        await voucher
-          .connect(organizer)
-          .issueVouchers(1, [beneficiary1.address, beneficiary2.address], [3n, 2n])
-      ).wait();
-
-      // Seed 1 gasless EIP-712 redemption by Beneficiary #4 at Vendor #6 (Vendor relays & pays gas!)
-      const voucherReceipt = storeStructuredProof("voucher1-redemption-1.json", {
-        type: "voucher_receipt",
-        programId: 1,
-        vendor: "Central Relief Logistics Supplier",
-        beneficiary: "Local Red Cross Relief Unit",
-        items: ["20kg Rice", "2 Cartons Clean Water", "Emergency Hygiene Kit"],
-        valueUsdc: "50.00",
-      });
-      const vDomain = {
-        name: "AidVoucher1155",
-        version: "1",
-        chainId: Number(chainId),
-        verifyingContract: deployment.voucherAddress,
-      };
-      const VOUCHER_REDEEM_TYPES = {
-        VoucherRedemption: [
-          { name: "programId", type: "uint256" },
-          { name: "beneficiary", type: "address" },
-          { name: "vendor", type: "address" },
-          { name: "quantity", type: "uint256" },
-          { name: "receiptHash", type: "bytes32" },
-          { name: "nonce", type: "uint256" },
-          { name: "deadline", type: "uint256" },
-        ],
-      };
-      const vSig = await beneficiary1.signTypedData(vDomain, VOUCHER_REDEEM_TYPES, {
-        programId: 1n,
-        beneficiary: beneficiary1.address,
-        vendor: vendor1.address,
-        quantity: 1n,
-        receiptHash: voucherReceipt.hash,
-        nonce: 0n,
-        deadline: sigDeadline,
-      });
-      await (
-        await voucher
-          .connect(vendor1)
-          .redeemVoucherWithSignature(
-            1,
-            beneficiary1.address,
-            vendor1.address,
-            1,
-            voucherReceipt.cid,
-            voucherReceipt.hash,
-            sigDeadline,
-            vSig
-          )
-      ).wait();
-    }
-  }
+  const statement6 = storeStatement(
+    "campaign6-m1-statement.json",
+    "USDC",
+    today,
+    "Ban X Primary School Board",
+    {
+      receivedAmount: "880",
+      totalSpent: "868.5",
+      location: "Ban X Primary School, Quang Tri Province",
+      beneficiariesReached: 60,
+      unitLabel: "boarding students",
+      notes: "The refrigerator cost less than quoted. 11.50 USDC was not spent.",
+    },
+    [
+      {
+        description: "Gas stove and rice steamer x 2",
+        docType: "e_invoice",
+        sellerName: "Demo Kitchen Equipment Co., Ltd",
+        sellerTaxId: "0100000060",
+        invoiceSerial: "1C26TKE",
+        invoiceNumber: "00000358",
+        amount: "520",
+      },
+      {
+        description: "Refrigerator, 300 L",
+        docType: "e_invoice",
+        sellerName: "Demo Home Appliances JSC",
+        sellerTaxId: "5500000049",
+        invoiceSerial: "1C26THA",
+        invoiceNumber: "00002214",
+        amount: "268.5",
+      },
+      {
+        description: "Storage shelves",
+        docType: "receipt",
+        sellerName: "Local carpenter (no e-invoice)",
+        invoiceNumber: "R-02",
+        amount: "80",
+      },
+    ]
+  );
+  await signAndSubmitStatement(school, c6, 0, usd("868.5"), statement6);
 
   console.log("\n====================================================");
-  console.log("TrustFund v3.2 seeded successfully!");
-  console.log("  Structured JSON Proofs stored in: storage/proofs/");
-  console.log("  Campaign #1: Active ETH (M1 paid 0.38 ETH to Vendor #6 & confirmed by Beneficiary #4; M2 Voting)");
-  console.log("  Campaign #2: Active ETH (25% funded)");
-  console.log("  Campaign #3: Cancelled ETH (0.5 ETH refundable)");
-  console.log("  Campaign #4: Pending ETH (Awaiting Beneficiary #5 Consent -> Platform Admin #0 Approve)");
-  console.log("  Campaign #5: Active USDC Stablecoin (1,200 / 2,000 USDC funded!)");
-  console.log("  Pending Registry Application: Account #8 (Mekong Rural Health Clinic)");
+  console.log("TrustFund v4 seeded successfully!");
+  console.log("  Structured proofs and invoice PDFs: storage/proofs/");
+  console.log("  Campaign #1: ETH  — M1 paid 0.38 ETH to #4, statement accepted; M2 voting");
+  console.log("  Campaign #2: ETH  — fundraising, 25% funded");
+  console.log("  Campaign #3: ETH  — cancelled, 0.5 ETH refundable");
+  console.log("  Campaign #4: ETH  — pending: #5 consents, then #0 approves");
+  console.log("  Campaign #5: USDC — fundraising, 1,200 / 2,000 USDC");
+  console.log("  Campaign #6: USDC — M1 paid 880 USDC to #5, statement WAITING for #0 to review");
+  console.log("  Pending registry application: account #8 (review as #9)");
   console.log("====================================================");
 }
 

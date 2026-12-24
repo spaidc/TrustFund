@@ -3,7 +3,6 @@ import TrustFundArtifact from "../abi/TrustFund.json";
 import RecipientRegistryArtifact from "../abi/RecipientRegistry.json";
 import GovernanceTimelockArtifact from "../abi/GovernanceMultisigTimelock.json";
 import MockUSDCArtifact from "../abi/MockUSDC.json";
-import AidVoucherArtifact from "../abi/AidVoucher1155.json";
 import deploymentsData from "../abi/deployments.json";
 import {
   ApplicationStatus,
@@ -14,36 +13,23 @@ import {
   CampaignStatus,
   DonationData,
   DonorShare,
-  EntityType,
   GovernanceProposalData,
   MilestoneData,
   MilestoneStatus,
   RegisteredEntityData,
-  VoucherProgramData,
 } from "../types/charity";
+import { syncChainClock } from "../utils/clock";
 import { formatAsset, formatEth, getAssetDecimals, getAssetSymbol, shortAddress } from "../utils/format";
 
-export const INVOICE_EIP712_TYPES = {
-  InvoiceClaim: [
+export const STATEMENT_EIP712_TYPES = {
+  ExpenseStatement: [
     { name: "campaignId", type: "uint256" },
     { name: "milestoneId", type: "uint256" },
-    { name: "voteRound", type: "uint256" },
-    { name: "requestedAmount", type: "uint256" },
-    { name: "vendor", type: "address" },
-    { name: "beneficiary", type: "address" },
-    { name: "proofHash", type: "bytes32" },
-    { name: "deadline", type: "uint256" },
-  ],
-};
-
-export const DELIVERY_EIP712_TYPES = {
-  DeliveryConfirmation: [
-    { name: "campaignId", type: "uint256" },
-    { name: "milestoneId", type: "uint256" },
-    { name: "vendor", type: "address" },
-    { name: "beneficiary", type: "address" },
+    { name: "statementRound", type: "uint256" },
+    { name: "recipient", type: "address" },
     { name: "disbursedAmount", type: "uint256" },
-    { name: "deliveryProofHash", type: "bytes32" },
+    { name: "spentAmount", type: "uint256" },
+    { name: "statementHash", type: "bytes32" },
     { name: "deadline", type: "uint256" },
   ],
 };
@@ -52,19 +38,7 @@ export const CONSENT_EIP712_TYPES = {
   MilestoneConsent: [
     { name: "campaignId", type: "uint256" },
     { name: "milestoneId", type: "uint256" },
-    { name: "beneficiary", type: "address" },
-    { name: "deadline", type: "uint256" },
-  ],
-};
-
-export const VOUCHER_REDEEM_EIP712_TYPES = {
-  VoucherRedemption: [
-    { name: "programId", type: "uint256" },
-    { name: "beneficiary", type: "address" },
-    { name: "vendor", type: "address" },
-    { name: "quantity", type: "uint256" },
-    { name: "receiptHash", type: "bytes32" },
-    { name: "nonce", type: "uint256" },
+    { name: "recipient", type: "address" },
     { name: "deadline", type: "uint256" },
   ],
 };
@@ -72,18 +46,9 @@ export const VOUCHER_REDEEM_EIP712_TYPES = {
 export function getEip712Domain(chainId: number, contractAddress: string) {
   return {
     name: "TrustFund",
-    version: "3.1",
+    version: "4.0",
     chainId,
     verifyingContract: contractAddress,
-  };
-}
-
-export function getVoucherEip712Domain(chainId: number, voucherAddress: string) {
-  return {
-    name: "AidVoucher1155",
-    version: "1",
-    chainId,
-    verifyingContract: voucherAddress,
   };
 }
 
@@ -95,7 +60,6 @@ type DeploymentMap = Record<
     libraryAddress?: string;
     timelockAddress?: string;
     usdcAddress?: string;
-    voucherAddress?: string;
     networkName: string;
     deployedAt: string;
     deployTxHash: string;
@@ -120,10 +84,6 @@ export function getTimelockAddress(chainId: number): string | null {
 
 export function getUsdcAddress(chainId: number): string | null {
   return deployments[String(chainId)]?.usdcAddress || null;
-}
-
-export function getVoucherAddress(chainId: number): string | null {
-  return deployments[String(chainId)]?.voucherAddress || null;
 }
 
 export function getDeployBlock(chainId: number): number {
@@ -166,54 +126,12 @@ export function getUsdcContract(
   return new Contract(address, MockUSDCArtifact.abi, runner);
 }
 
-export function getVoucherContract(
-  chainId: number,
-  runner: Provider | Signer
-): Contract | null {
-  const address = getVoucherAddress(chainId);
-  if (!address) return null;
-  return new Contract(address, AidVoucherArtifact.abi, runner);
-}
-
-export async function fetchVoucherPrograms(
-  voucherContract: Contract,
-  account?: string | null
-): Promise<VoucherProgramData[]> {
-  const rawList = await voucherContract.getAllPrograms();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const programs: VoucherProgramData[] = rawList.map((p: any) => ({
-    id: Number(p.id),
-    campaignId: Number(p.campaignId),
-    sponsor: p.sponsor,
-    token: p.token,
-    unitValue: BigInt(p.unitValue),
-    maxSupply: Number(p.maxSupply),
-    issuedCount: Number(p.issuedCount),
-    redeemedCount: Number(p.redeemedCount),
-    expiry: Number(p.expiry),
-    title: p.title,
-    category: p.category,
-    metadataCID: p.metadataCID,
-    reclaimed: Boolean(p.reclaimed),
-  }));
-  if (account && programs.length > 0) {
-    const balances = await Promise.all(
-      programs.map((p) => voucherContract.balanceOf(account, p.id).catch(() => 0n))
-    );
-    programs.forEach((p, idx) => {
-      p.myBalance = Number(balances[idx]);
-    });
-  }
-  return programs.reverse();
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function mapEntity(raw: any): RegisteredEntityData {
+export function mapEntity(raw: any): RegisteredEntityData {
   return {
     wallet: raw.wallet,
     orgName: raw.orgName,
     category: raw.category,
-    entityType: Number(raw.entityType) as EntityType,
     legalDocCID: raw.legalDocCID,
     legalDocHash: raw.legalDocHash,
     verifiedBy: raw.verifiedBy,
@@ -260,10 +178,7 @@ function mapMilestone(
   raw: any,
   nameMap?: Record<string, string>
 ): MilestoneData {
-  const vAddr = String(raw.vendor);
-  const bAddr = String(raw.beneficiary);
-  const vName = nameMap?.[vAddr.toLowerCase()] || shortAddress(vAddr, 5);
-  const bName = nameMap?.[bAddr.toLowerCase()] || shortAddress(bAddr, 5);
+  const recipient = String(raw.recipient);
   return {
     id: Number(raw.id),
     campaignId,
@@ -272,31 +187,32 @@ function mapMilestone(
     amount: BigInt(raw.amount),
     requestedAmount: BigInt(raw.requestedAmount ?? 0),
     disbursedAmount: BigInt(raw.disbursedAmount ?? 0),
-    vendor: vAddr,
-    vendorName: vName,
-    beneficiary: bAddr,
-    beneficiaryName: bName,
-    beneficiaryAccepted: Boolean(raw.beneficiaryAccepted),
-    recipient: vAddr,
-    recipientName: vName,
+    spentAmount: BigInt(raw.spentAmount ?? 0),
+    recipient,
+    recipientName: nameMap?.[recipient.toLowerCase()] || shortAddress(recipient, 5),
+    recipientAccepted: Boolean(raw.recipientAccepted),
     requestProofCID: raw.requestProofCID,
     requestProofHash: raw.requestProofHash,
-    deliveryProofCID: raw.deliveryProofCID,
-    deliveryProofHash: raw.deliveryProofHash,
+    statementCID: raw.statementCID,
+    statementHash: raw.statementHash,
     snapshotDonationId: Number(raw.snapshotDonationId ?? 0),
     snapshotRaised: BigInt(raw.snapshotRaised ?? 0),
     approvalWeight: BigInt(raw.approvalWeight),
     rejectionWeight: BigInt(raw.rejectionWeight),
     voteRound: Number(raw.voteRound),
     voteDeadline: Number(raw.voteDeadline ?? 0),
-    deliveryDeadline: Number(raw.deliveryDeadline ?? 0),
+    statementDeadline: Number(raw.statementDeadline ?? 0),
+    reviewDeadline: Number(raw.reviewDeadline ?? 0),
+    statementRound: Number(raw.statementRound ?? 1),
+    reviewNote: raw.reviewNote ?? "",
     verifierEndorsed: Boolean(raw.verifierEndorsed ?? false),
     flagged: Boolean(raw.flagged ?? false),
     flagReason: raw.flagReason ?? "",
-    deliveryOverdueFlagged: Boolean(raw.deliveryOverdueFlagged ?? false),
+    overdueFlagged: Boolean(raw.overdueFlagged ?? false),
     status: Number(raw.status) as MilestoneStatus,
     requestedAt: Number(raw.requestedAt),
     disbursedAt: Number(raw.disbursedAt),
+    reportedAt: Number(raw.reportedAt ?? 0),
     confirmedAt: Number(raw.confirmedAt),
   };
 }
@@ -314,6 +230,7 @@ function mapDonation(raw: any): DonationData {
 }
 
 const PAGE_SIZE = 50;
+const INDEXER_PAGE_SIZE = 500;
 
 export async function fetchAllEntities(
   registryContract: Contract
@@ -386,6 +303,7 @@ export async function fetchTimelockState(timelockContract: Contract): Promise<{
 }
 
 export async function fetchAllCampaigns(contract: Contract): Promise<CampaignData[]> {
+  await syncChainClock(contract.runner?.provider);
   const results: CampaignData[] = [];
   let offset = 0;
   let total = 1;
@@ -522,10 +440,17 @@ function formatParsedAuditEvent(
   contractAddress: string,
   campaignId: number,
   campaignToken?: string
-): { actor: string; summary: string; amountEth?: string; extra: Record<string, string> } | null {
+): {
+  actor: string;
+  summary: string;
+  amount?: string;
+  rawAmount?: bigint;
+  extra: Record<string, string>;
+} | null {
   let actor = "";
   let summary = "";
   let amountEth: string | undefined;
+  let rawAmount: bigint | undefined;
   const extra: Record<string, string> = {};
   const tok = args.token || campaignToken;
   const sym = getAssetSymbol(tok);
@@ -538,16 +463,16 @@ function formatParsedAuditEvent(
       summary = `Created campaign "${args.title}" (Goal: ${amountEth}, ${Number(args.milestoneCount)} milestones)`;
       break;
     case "MilestoneAssignmentAccepted":
-      actor = args.beneficiary;
-      summary = `Beneficiary consented to Milestone #${Number(args.milestoneId) + 1}`;
+      actor = args.recipient;
+      summary = `Recipient accepted the assignment for Milestone #${Number(args.milestoneId) + 1}`;
       break;
     case "MilestoneAssignmentDeclined":
-      actor = args.beneficiary;
-      summary = `Beneficiary declined Milestone #${Number(args.milestoneId) + 1}: ${args.reason}`;
+      actor = args.recipient;
+      summary = `Recipient declined Milestone #${Number(args.milestoneId) + 1}: ${args.reason}`;
       break;
     case "CampaignApproved":
       actor = args.verifier;
-      summary = `Invoice Verifier approved campaign #${campaignId} with Due-Diligence Proof (${args.dueDiligenceCID})`;
+      summary = `Verifier approved campaign #${campaignId} with due-diligence record (${args.dueDiligenceCID})`;
       break;
     case "CampaignDeadlineExtended":
       actor = contractAddress;
@@ -555,8 +480,7 @@ function formatParsedAuditEvent(
       break;
     case "CampaignCancelVoted":
       actor = args.donor;
-      amountEth = fmt(args.weight);
-      summary = `Donor voted to cancel campaign #${campaignId} (${amountEth} weight)`;
+      summary = `Donor voted to cancel campaign #${campaignId} (voting weight ${fmt(args.weight)})`;
       break;
     case "CampaignCancelled":
       actor = args.cancelledBy;
@@ -569,11 +493,12 @@ function formatParsedAuditEvent(
     case "CampaignCompleted":
       actor = contractAddress;
       amountEth = fmt(args.totalDisbursed);
-      summary = `Campaign #${campaignId} completed (${amountEth} confirmed delivered)`;
+      summary = `Campaign #${campaignId} completed (${amountEth} paid out and accounted for)`;
       break;
     case "DonationReceived":
       actor = args.donor;
       amountEth = fmt(args.amount);
+      rawAmount = BigInt(args.amount);
       summary = `Donation #${Number(args.donationId)}: ${amountEth} locked in escrow${
         args.message ? ` — "${args.message}"` : ""
       }`;
@@ -588,7 +513,7 @@ function formatParsedAuditEvent(
       break;
     case "MilestoneEndorsedByVerifier":
       actor = args.verifier;
-      summary = `Invoice Verifier endorsed Milestone #${Number(args.milestoneId) + 1} invoice (Round ${Number(args.voteRound)})`;
+      summary = `Verifier endorsed the estimate for Milestone #${Number(args.milestoneId) + 1} (Round ${Number(args.voteRound)})`;
       break;
     case "MilestoneFlagged":
       actor = args.flaggedBy;
@@ -596,55 +521,66 @@ function formatParsedAuditEvent(
       break;
     case "MilestoneFlagResolved":
       actor = args.verifier;
-      summary = `Invoice Verifier ${args.dismissed ? "dismissed" : "upheld"} flag on Milestone #${Number(args.milestoneId) + 1}: ${args.resolutionNote}`;
+      summary = `Verifier ${args.dismissed ? "dismissed" : "upheld"} flag on Milestone #${Number(args.milestoneId) + 1}: ${args.resolutionNote}`;
       break;
     case "MilestoneVoted":
       actor = args.donor;
-      amountEth = fmt(args.weight);
       summary = `Donor voted ${args.approve ? "APPROVE" : "REJECT"} on Milestone #${
         Number(args.milestoneId) + 1
-      } (${amountEth} weight)`;
+      } (voting weight ${fmt(args.weight)})`;
       break;
     case "MilestoneApproved":
       actor = contractAddress;
-      amountEth = fmt(args.approvalWeight);
       summary = args.optimisticPass
         ? `Milestone #${Number(args.milestoneId) + 1} passed optimistically after voting window`
-        : `Milestone #${Number(args.milestoneId) + 1} approved by donor consensus (${amountEth})`;
+        : `Milestone #${Number(args.milestoneId) + 1} approved by donors (approving weight ${fmt(args.approvalWeight)})`;
       break;
     case "MilestoneRejected":
       actor = contractAddress;
       summary = `Milestone #${Number(args.milestoneId) + 1} rejected in Round ${Number(args.voteRound)}`;
       break;
     case "FundsDisbursed":
-      actor = args.vendor;
+      actor = args.recipient;
       amountEth = fmt(args.amount);
-      summary = `Paid ${amountEth} directly to Vendor ${shortAddress(args.vendor)} (Milestone #${
-        Number(args.milestoneId) + 1
-      }; Beneficiary: ${shortAddress(args.beneficiary)})`;
-      extra.milestoneId = String(Number(args.milestoneId));
-      extra.vendor = String(args.vendor);
-      extra.beneficiary = String(args.beneficiary);
-      break;
-    case "ReceiptConfirmed":
-      actor = args.beneficiary;
-      summary = `Independent Beneficiary signed EIP-712 delivery confirmation for Milestone #${
+      rawAmount = BigInt(args.amount);
+      summary = `Escrow paid ${amountEth} directly to Recipient ${shortAddress(args.recipient)} for Milestone #${
         Number(args.milestoneId) + 1
       }`;
-      extra.deliveryProofCID = String(args.deliveryProofCID);
-      extra.deliveryProofHash = String(args.deliveryProofHash);
+      extra.milestoneId = String(Number(args.milestoneId));
+      extra.recipient = String(args.recipient);
       break;
-    case "DeliveryOverdueFlagged":
+    case "StatementSubmitted":
+      actor = args.recipient;
+      amountEth = fmt(args.spentAmount);
+      summary = `Recipient filed an expense statement for Milestone #${
+        Number(args.milestoneId) + 1
+      }: ${amountEth} spent (Round ${Number(args.statementRound)})`;
+      extra.statementCID = String(args.statementCID);
+      extra.statementHash = String(args.statementHash);
+      break;
+    case "StatementAccepted":
+      actor = args.acceptedBy;
+      amountEth = fmt(args.spentAmount);
+      summary = args.afterReviewWindow
+        ? `Statement for Milestone #${Number(args.milestoneId) + 1} settled after the 7-day review window with no objection`
+        : `Verifier accepted the statement for Milestone #${Number(args.milestoneId) + 1}: ${args.note}`;
+      break;
+    case "StatementReturned":
+      actor = args.verifier;
+      summary = `Verifier returned the statement for Milestone #${Number(args.milestoneId) + 1}: ${args.reason}`;
+      break;
+    case "StatementOverdueFlagged":
       actor = args.flaggedBy;
-      summary = `Overdue delivery flagged on Milestone #${Number(args.milestoneId) + 1} — moved to Disputed & vendor suspended`;
+      summary = `Overdue statement on Milestone #${Number(args.milestoneId) + 1} — moved to Disputed and recipient suspended`;
       break;
     case "MilestoneUnconfirmed":
-      actor = args.vendor;
-      summary = `Milestone #${Number(args.milestoneId) + 1} marked Unconfirmed (delivery failed) — campaign refunds unlocked`;
+      actor = args.recipient;
+      summary = `Milestone #${Number(args.milestoneId) + 1} was not accounted for — campaign failed, remaining escrow refundable`;
       break;
     case "UnclaimedFundsSwept":
       actor = args.treasury;
       amountEth = fmt(args.amount);
+      rawAmount = BigInt(args.amount);
       summary = `Governance swept ${amountEth} in expired unclaimed refunds / dust to ${shortAddress(args.treasury)}`;
       break;
     case "ForfeitedBondsWithdrawn":
@@ -655,13 +591,14 @@ function formatParsedAuditEvent(
     case "RefundClaimed":
       actor = args.donor;
       amountEth = fmt(args.amount);
+      rawAmount = BigInt(args.amount);
       summary = `Donor claimed ${amountEth} refund from escrow`;
       break;
     default:
       return null;
   }
 
-  return { actor, summary, amountEth, extra };
+  return { actor, summary, amount: amountEth, rawAmount, extra };
 }
 
 export async function fetchAuditEvents(
@@ -693,38 +630,46 @@ export async function fetchAuditEvents(
 
   // N10: Prefer incremental backend Event Indexer for O(1) queries; fallback to RPC chunked logs
   try {
-    const qs = new URLSearchParams({ chainId: String(chainIdNum), limit: "200" });
-    if (filterCampaignId !== undefined) qs.set("campaignId", String(filterCampaignId));
-    const idxRes = await fetch(`/api/indexer/events?${qs.toString()}`);
-    if (idxRes.ok) {
+    const indexed = new Map<string, AuditEvent>();
+    let offset = 0;
+    let total = 1;
+    let complete = false;
+    while (offset < total) {
+      const qs = new URLSearchParams({
+        chainId: String(chainIdNum),
+        limit: String(INDEXER_PAGE_SIZE),
+        offset: String(offset),
+      });
+      if (filterCampaignId !== undefined) qs.set("campaignId", String(filterCampaignId));
+      const idxRes = await fetch(`/api/indexer/events?${qs.toString()}`);
+      if (!idxRes.ok) break;
       const data = await idxRes.json();
-      if (Array.isArray(data.events)) {
-        const indexed: AuditEvent[] = [];
-        for (const ev of data.events) {
-          const fmt = formatParsedAuditEvent(
-            ev.eventName,
-            ev.args || {},
-            address,
-            ev.campaignId,
-            tokenMap[ev.campaignId]
-          );
-          if (!fmt) continue;
-          indexed.push({
-            id: ev.id,
-            eventName: ev.eventName,
-            campaignId: ev.campaignId,
-            actor: fmt.actor,
-            summary: fmt.summary,
-            amountEth: fmt.amountEth,
-            txHash: ev.txHash,
-            blockNumber: ev.blockNumber,
-            timestamp: ev.timestamp,
-            extra: fmt.extra,
-          });
-        }
-        return indexed;
+      if (!Array.isArray(data.events)) break;
+      total = Number(data.total);
+      for (const ev of data.events) {
+        const fmt = formatParsedAuditEvent(
+          ev.eventName,
+          ev.args || {},
+          address,
+          ev.campaignId,
+          tokenMap[ev.campaignId]
+        );
+        if (!fmt) continue;
+        // Keyed by id: an event indexed between two page requests shifts the offsets
+        indexed.set(ev.id, {
+          id: ev.id,
+          eventName: ev.eventName,
+          campaignId: ev.campaignId,
+          ...fmt,
+          txHash: ev.txHash,
+          blockNumber: ev.blockNumber,
+          timestamp: ev.timestamp,
+        });
       }
+      offset += INDEXER_PAGE_SIZE;
+      complete = offset >= total;
     }
+    if (complete) return [...indexed.values()];
   } catch {
     // Indexer server offline -> fall back seamlessly to direct RPC chunked log scan
   }
@@ -775,13 +720,10 @@ export async function fetchAuditEvents(
       id: `${eventLog.transactionHash}-${eventLog.index}`,
       eventName: name,
       campaignId,
-      actor: fmt.actor,
-      summary: fmt.summary,
-      amountEth: fmt.amountEth,
+      ...fmt,
       txHash: eventLog.transactionHash,
       blockNumber: eventLog.blockNumber,
       timestamp,
-      extra: fmt.extra,
     });
   }
 
@@ -793,6 +735,7 @@ export async function fetchCampaignBundle(
   provider: Provider,
   campaignId: number
 ): Promise<CampaignBundle> {
+  await syncChainClock(provider);
   const [rawCampaign, rawMetaTuple, rawMilestones, donations, donorsData, nameMap] =
     await Promise.all([
       contract.getCampaign(campaignId),

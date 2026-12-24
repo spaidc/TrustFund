@@ -172,12 +172,6 @@
         },
         {
           "indexed": false,
-          "internalType": "enum RecipientRegistry.EntityType",
-          "name": "entityType",
-          "type": "uint8"
-        },
-        {
-          "indexed": false,
           "internalType": "string",
           "name": "legalDocCID",
           "type": "string"
@@ -218,12 +212,6 @@
           "internalType": "string",
           "name": "category",
           "type": "string"
-        },
-        {
-          "indexed": false,
-          "internalType": "enum RecipientRegistry.EntityType",
-          "name": "entityType",
-          "type": "uint8"
         },
         {
           "indexed": false,
@@ -533,11 +521,6 @@
           "type": "string"
         },
         {
-          "internalType": "enum RecipientRegistry.EntityType",
-          "name": "entityType",
-          "type": "uint8"
-        },
-        {
           "internalType": "string",
           "name": "legalDocCID",
           "type": "string"
@@ -567,69 +550,6 @@
       "type": "function"
     },
     {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "vendor",
-          "type": "address"
-        },
-        {
-          "internalType": "address",
-          "name": "beneficiary",
-          "type": "address"
-        },
-        {
-          "internalType": "address",
-          "name": "endorser",
-          "type": "address"
-        }
-      ],
-      "name": "checkEndorsement",
-      "outputs": [
-        {
-          "internalType": "uint8",
-          "name": "code",
-          "type": "uint8"
-        },
-        {
-          "internalType": "address",
-          "name": "culprit",
-          "type": "address"
-        }
-      ],
-      "stateMutability": "view",
-      "type": "function"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "vendor",
-          "type": "address"
-        },
-        {
-          "internalType": "address",
-          "name": "beneficiary",
-          "type": "address"
-        }
-      ],
-      "name": "checkMilestonePair",
-      "outputs": [
-        {
-          "internalType": "uint8",
-          "name": "code",
-          "type": "uint8"
-        },
-        {
-          "internalType": "address",
-          "name": "culprit",
-          "type": "address"
-        }
-      ],
-      "stateMutability": "view",
-      "type": "function"
-    },
-    {
       "inputs": [],
       "name": "getAllEntities",
       "outputs": [
@@ -649,11 +569,6 @@
               "internalType": "string",
               "name": "category",
               "type": "string"
-            },
-            {
-              "internalType": "enum RecipientRegistry.EntityType",
-              "name": "entityType",
-              "type": "uint8"
             },
             {
               "internalType": "string",
@@ -732,11 +647,6 @@
               "type": "string"
             },
             {
-              "internalType": "enum RecipientRegistry.EntityType",
-              "name": "entityType",
-              "type": "uint8"
-            },
-            {
               "internalType": "string",
               "name": "legalDocCID",
               "type": "string"
@@ -813,11 +723,6 @@
               "type": "string"
             },
             {
-              "internalType": "enum RecipientRegistry.EntityType",
-              "name": "entityType",
-              "type": "uint8"
-            },
-            {
               "internalType": "string",
               "name": "legalDocCID",
               "type": "string"
@@ -856,35 +761,6 @@
           "internalType": "struct RecipientRegistry.RegisteredEntity",
           "name": "",
           "type": "tuple"
-        }
-      ],
-      "stateMutability": "view",
-      "type": "function"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "wallet",
-          "type": "address"
-        }
-      ],
-      "name": "getEntityRoleAndVerifier",
-      "outputs": [
-        {
-          "internalType": "bool",
-          "name": "active",
-          "type": "bool"
-        },
-        {
-          "internalType": "enum RecipientRegistry.EntityType",
-          "name": "entityType",
-          "type": "uint8"
-        },
-        {
-          "internalType": "address",
-          "name": "verifiedBy",
-          "type": "address"
         }
       ],
       "stateMutability": "view",
@@ -943,6 +819,30 @@
           "internalType": "address[]",
           "name": "",
           "type": "address[]"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "wallet",
+          "type": "address"
+        }
+      ],
+      "name": "getRecipientStatus",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "active",
+          "type": "bool"
+        },
+        {
+          "internalType": "address",
+          "name": "verifiedBy",
+          "type": "address"
         }
       ],
       "stateMutability": "view",
@@ -1049,26 +949,7 @@
           "type": "address"
         }
       ],
-      "name": "isActiveBeneficiary",
-      "outputs": [
-        {
-          "internalType": "bool",
-          "name": "",
-          "type": "bool"
-        }
-      ],
-      "stateMutability": "view",
-      "type": "function"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "wallet",
-          "type": "address"
-        }
-      ],
-      "name": "isActiveVendor",
+      "name": "isActiveRecipient",
       "outputs": [
         {
           "internalType": "bool",
@@ -1209,11 +1090,6 @@
           "internalType": "string",
           "name": "category",
           "type": "string"
-        },
-        {
-          "internalType": "enum RecipientRegistry.EntityType",
-          "name": "entityType",
-          "type": "uint8"
         },
         {
           "internalType": "string",

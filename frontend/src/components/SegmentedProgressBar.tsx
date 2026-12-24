@@ -24,6 +24,7 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
 }) => {
   const dec = getAssetDecimals(token);
   const symbol = getAssetSymbol(token);
+  const short = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 });
   const goalNum = Number(ethers.formatUnits(goalAmount, dec));
   const raisedNum = Number(ethers.formatUnits(raisedAmount, dec));
   const disbursedNum = Number(ethers.formatUnits(disbursedAmount, dec));
@@ -90,14 +91,14 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
           <div
             style={{ width: `${confirmedPct}%` }}
             className="h-full bg-emerald-500 transition-all duration-500"
-            title={`Delivered: ${confirmedNum.toFixed(4)} ${symbol}`}
+            title={`Settled: ${confirmedNum.toFixed(4)} ${symbol}`}
           />
         )}
         {disbursedPendingPct > 0 && (
           <div
             style={{ width: `${disbursedPendingPct}%` }}
             className="h-full bg-sky-500 transition-all duration-500"
-            title={`Sent to Recipient: ${disbursedPendingNum.toFixed(4)} ${symbol}`}
+            title={`Paid, not settled yet: ${disbursedPendingNum.toFixed(4)} ${symbol}`}
           />
         )}
         {escrowPct > 0 && (
@@ -127,22 +128,22 @@ export const SegmentedProgressBar: React.FC<SegmentedProgressBarProps> = ({
         <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            Delivered ({confirmedNum.toFixed(2)} {symbol})
+            Settled ({short(confirmedNum)} {symbol})
           </span>
           {disbursedPendingNum > 0 && (
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-sky-500" />
-              Sent ({disbursedPendingNum.toFixed(2)} {symbol})
+              Paid, not settled ({short(disbursedPendingNum)} {symbol})
             </span>
           )}
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-amber-400" />
-            In Escrow ({escrowNum.toFixed(2)} {symbol})
+            In Escrow ({short(escrowNum)} {symbol})
           </span>
           {refundedNum > 0 && (
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-rose-400" />
-              Refunded ({refundedNum.toFixed(2)} {symbol})
+              Refunded ({short(refundedNum)} {symbol})
             </span>
           )}
         </div>

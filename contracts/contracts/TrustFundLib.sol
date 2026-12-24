@@ -10,18 +10,10 @@ interface IRecipientRegistryLib {
     function isAdmin(address account) external view returns (bool);
     function isAllowedToken(address token) external view returns (bool);
     function getTokenMinDonation(address token) external view returns (uint256);
-    function checkMilestonePair(address vendor, address beneficiary)
+    function getRecipientStatus(address wallet)
         external
         view
-        returns (uint8 code, address culprit);
-    function checkEndorsement(address vendor, address beneficiary, address endorser)
-        external
-        view
-        returns (uint8 code, address culprit);
-    function getEntityRoleAndVerifier(address wallet)
-        external
-        view
-        returns (bool active, uint8 entityType, address verifiedBy);
+        returns (bool active, address verifiedBy);
     function suspendByProtocol(address wallet, string calldata reason) external;
 }
 
@@ -34,7 +26,8 @@ library TrustFundLib {
     uint256 internal constant MAX_MILESTONES = 10;
     uint256 internal constant MAX_VOTE_ROUNDS = 3;
     uint256 internal constant VOTE_WINDOW = 7 days;
-    uint256 internal constant DELIVERY_GRACE_PERIOD = 7 days;
+    uint256 internal constant STATEMENT_GRACE_PERIOD = 7 days;
+    uint256 internal constant REVIEW_WINDOW = 7 days;
     uint256 internal constant REFUND_WINDOW = 90 days;
     uint256 internal constant FLAG_BOND = 0.01 ether;
     uint256 internal constant FLAG_COOLDOWN = 24 hours;
@@ -43,17 +36,13 @@ library TrustFundLib {
     uint256 internal constant MAX_LONG_STR = 512;
     uint256 internal constant MAX_MESSAGE_LEN = 160;
 
-    bytes32 internal constant INVOICE_TYPEHASH =
+    bytes32 internal constant STATEMENT_TYPEHASH =
         keccak256(
-            "InvoiceClaim(uint256 campaignId,uint256 milestoneId,uint256 voteRound,uint256 requestedAmount,address vendor,address beneficiary,bytes32 proofHash,uint256 deadline)"
-        );
-    bytes32 internal constant DELIVERY_TYPEHASH =
-        keccak256(
-            "DeliveryConfirmation(uint256 campaignId,uint256 milestoneId,address vendor,address beneficiary,uint256 disbursedAmount,bytes32 deliveryProofHash,uint256 deadline)"
+            "ExpenseStatement(uint256 campaignId,uint256 milestoneId,uint256 statementRound,address recipient,uint256 disbursedAmount,uint256 spentAmount,bytes32 statementHash,uint256 deadline)"
         );
     bytes32 internal constant CONSENT_TYPEHASH =
         keccak256(
-            "MilestoneConsent(uint256 campaignId,uint256 milestoneId,address beneficiary,uint256 deadline)"
+            "MilestoneConsent(uint256 campaignId,uint256 milestoneId,address recipient,uint256 deadline)"
         );
     uint256 private constant SECP256K1_HALF_N =
         0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
@@ -73,15 +62,15 @@ library TrustFundLib {
         Disbursed,
         Confirmed,
         Disputed,
-        Unconfirmed
+        Unconfirmed,
+        Reported // Expense statement filed by the recipient, awaiting verifier review
     }
 
     struct MilestoneInput {
         string title;
         string description;
         uint256 amount;
-        address payable vendor;
-        address beneficiary;
+        address payable recipient;
     }
 
     struct Milestone {
@@ -91,27 +80,31 @@ library TrustFundLib {
         uint256 amount;
         uint256 requestedAmount;
         uint256 disbursedAmount;
-        address payable vendor;
-        address beneficiary;
-        bool beneficiaryAccepted;
+        uint256 spentAmount; // Total backed by invoices in the recipient's expense statement
+        address payable recipient; // Verified organisation that receives AND accounts for the funds
+        bool recipientAccepted;
         string requestProofCID;
         bytes32 requestProofHash;
-        string deliveryProofCID;
-        bytes32 deliveryProofHash;
+        string statementCID;
+        bytes32 statementHash;
         uint256 snapshotDonationId;
         uint256 snapshotRaised;
         uint256 approvalWeight;
         uint256 rejectionWeight;
         uint256 voteRound;
         uint256 voteDeadline;
-        uint256 deliveryDeadline;
+        uint256 statementDeadline;
+        uint256 reviewDeadline;
+        uint256 statementRound;
+        string reviewNote;
         bool verifierEndorsed;
         bool flagged;
         string flagReason;
-        bool deliveryOverdueFlagged;
+        bool overdueFlagged;
         MilestoneStatus status;
         uint256 requestedAt;
         uint256 disbursedAt;
+        uint256 reportedAt;
         uint256 confirmedAt;
     }
 
@@ -170,21 +163,19 @@ library TrustFundLib {
     error InvalidDeadline();
     error InvalidExecutionDuration();
     error GoalNotYetMet();
-    error BeneficiaryConsentPending(uint256 milestoneId);
+    error RecipientConsentPending(uint256 milestoneId);
     error AlreadyAccepted();
     error CampaignExpired();
     error InsufficientEscrowBalance(uint256 available, uint256 required);
     error InvalidCampaignStatus(CampaignStatus current, CampaignStatus expected);
     error InvalidMilestoneCount();
     error MilestoneSumMismatch(uint256 milestoneSum, uint256 goalAmount);
-    error VendorNotVerified(address vendor);
-    error BeneficiaryNotVerified(address beneficiary);
+    error RecipientNotVerified(address recipient);
     error SelfDealingNotAllowed();
-    error DualRoleEntityNotAllowed(address entity);
     error SameAttestorNotAllowed(address attestor);
     error InvalidMilestoneStatus(MilestoneStatus current, MilestoneStatus expected);
     error AnotherMilestoneVoting();
-    error PreviousMilestoneNotDisbursed();
+    error PreviousMilestoneNotSettled(uint256 milestoneId);
     error MilestoneUnderDispute();
     error MilestoneAlreadyFlagged();
     error MilestoneNotFlagged();
@@ -192,7 +183,9 @@ library TrustFundLib {
     error FlagCooldownActive(uint256 availableAt);
     error SignatureExpired();
     error InvalidPartySignature(address expected, address recovered);
-    error DeliveryGracePeriodNotElapsed(uint256 finalizeAt);
+    error GracePeriodNotElapsed(uint256 finalizeAt);
+    error SpentAmountInvalid(uint256 spent, uint256 disbursed);
+    error ReviewWindowStillOpen(uint256 closesAt);
     error RefundNotAvailable();
     error RefundWindowNotClosed(uint256 closesAt);
     error DustAlreadySwept();
@@ -213,7 +206,7 @@ library TrustFundLib {
     event MilestoneAssignmentAccepted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed beneficiary,
+        address indexed recipient,
         uint256 timestamp
     );
     event CampaignApproved(
@@ -226,10 +219,9 @@ library TrustFundLib {
     event FundsDisbursed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed vendor,
-        address beneficiary,
+        address indexed recipient,
         uint256 amount,
-        uint256 deliveryDeadline,
+        uint256 statementDeadline,
         uint256 timestamp
     );
     event CampaignFailed(
@@ -277,19 +269,38 @@ library TrustFundLib {
         uint256 rejectionWeight,
         uint256 timestamp
     );
-    event ReceiptConfirmed(
+    event StatementSubmitted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed beneficiary,
-        string deliveryProofCID,
-        bytes32 deliveryProofHash,
+        address indexed recipient,
+        uint256 statementRound,
+        uint256 spentAmount,
+        string statementCID,
+        bytes32 statementHash,
+        uint256 reviewDeadline,
+        uint256 timestamp
+    );
+    event StatementAccepted(
+        uint256 indexed campaignId,
+        uint256 indexed milestoneId,
+        address indexed acceptedBy,
+        uint256 spentAmount,
+        bool afterReviewWindow,
+        string note,
+        uint256 timestamp
+    );
+    event StatementReturned(
+        uint256 indexed campaignId,
+        uint256 indexed milestoneId,
+        address indexed verifier,
+        uint256 newDeadline,
+        string reason,
         uint256 timestamp
     );
     event MilestoneUnconfirmed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed vendor,
-        address beneficiary,
+        address indexed recipient,
         uint256 timestamp
     );
     event UnclaimedFundsSwept(
@@ -324,29 +335,30 @@ library TrustFundLib {
         received = afterBal - beforeBal;
     }
 
-    function revertOnPairCode(uint8 code, address culprit) public pure {
-        if (code == 0) return;
-        if (code == 1) revert VendorNotVerified(culprit);
-        if (code == 2) revert BeneficiaryNotVerified(culprit);
-        if (code == 3) revert DualRoleEntityNotAllowed(culprit);
-        if (code == 4) revert SameAttestorNotAllowed(culprit);
-        revert Unauthorized();
+    /// @notice Recipient must be a KYC-verified organisation and can never be the organizer.
+    function validateRecipient(address registryAddr, address organizer, address recipient)
+        public
+        view
+    {
+        if (recipient == organizer) revert SelfDealingNotAllowed();
+        requireActiveRecipient(registryAddr, recipient);
     }
 
-    function validateMilestoneParties(
+    function requireActiveRecipient(address registryAddr, address recipient) public view {
+        (bool active, ) = IRecipientRegistryLib(registryAddr).getRecipientStatus(recipient);
+        if (!active) revert RecipientNotVerified(recipient);
+    }
+
+    /// @notice Four-eyes rule: whoever KYC-verified a recipient cannot endorse that recipient's
+    ///         budget request nor sign off on that recipient's expense statement.
+    function requireIndependentReviewer(
         address registryAddr,
-        address organizer,
-        address vendor,
-        address beneficiary
+        address recipient,
+        address reviewer
     ) public view {
-        if (vendor == organizer || beneficiary == organizer || vendor == beneficiary) {
-            revert SelfDealingNotAllowed();
-        }
-        (uint8 code, address culprit) = IRecipientRegistryLib(registryAddr).checkMilestonePair(
-            vendor,
-            beneficiary
-        );
-        revertOnPairCode(code, culprit);
+        if (!IRecipientRegistryLib(registryAddr).isInvoiceVerifier(reviewer)) revert Unauthorized();
+        (, address verifiedBy) = IRecipientRegistryLib(registryAddr).getRecipientStatus(recipient);
+        if (verifiedBy == reviewer) revert SameAttestorNotAllowed(reviewer);
     }
 
     function verifyEIP712(
@@ -423,7 +435,7 @@ library TrustFundLib {
             checkLen(m.title, MAX_SHORT_STR);
             checkLen(m.description, MAX_LONG_STR);
             if (m.amount == 0) revert InvalidAmount();
-            validateMilestoneParties(registryAddr, msg.sender, m.vendor, m.beneficiary);
+            validateRecipient(registryAddr, msg.sender, m.recipient);
             milestoneSum += m.amount;
         }
         if (milestoneSum != goalAmount) {
@@ -468,27 +480,31 @@ library TrustFundLib {
                 amount: m.amount,
                 requestedAmount: 0,
                 disbursedAmount: 0,
-                vendor: m.vendor,
-                beneficiary: m.beneficiary,
-                beneficiaryAccepted: false,
+                spentAmount: 0,
+                recipient: m.recipient,
+                recipientAccepted: false,
                 requestProofCID: "",
                 requestProofHash: bytes32(0),
-                deliveryProofCID: "",
-                deliveryProofHash: bytes32(0),
+                statementCID: "",
+                statementHash: bytes32(0),
                 snapshotDonationId: 0,
                 snapshotRaised: 0,
                 approvalWeight: 0,
                 rejectionWeight: 0,
                 voteRound: 1,
                 voteDeadline: 0,
-                deliveryDeadline: 0,
+                statementDeadline: 0,
+                reviewDeadline: 0,
+                statementRound: 1,
+                reviewNote: "",
                 verifierEndorsed: false,
                 flagged: false,
                 flagReason: "",
-                deliveryOverdueFlagged: false,
+                overdueFlagged: false,
                 status: MilestoneStatus.Locked,
                 requestedAt: 0,
                 disbursedAt: 0,
+                reportedAt: 0,
                 confirmedAt: 0
             });
         }
@@ -510,21 +526,21 @@ library TrustFundLib {
         Milestone storage m,
         bytes32 domainSeparator,
         uint256 sigDeadline,
-        bytes calldata beneficiarySignature
+        bytes calldata recipientSignature
     ) external {
         if (campaign.status != CampaignStatus.Pending) {
             revert InvalidCampaignStatus(campaign.status, CampaignStatus.Pending);
         }
-        if (m.beneficiaryAccepted) revert AlreadyAccepted();
+        if (m.recipientAccepted) revert AlreadyAccepted();
         if (block.timestamp > sigDeadline) revert SignatureExpired();
 
         bytes32 structHash = keccak256(
-            abi.encode(CONSENT_TYPEHASH, campaign.id, m.id, m.beneficiary, sigDeadline)
+            abi.encode(CONSENT_TYPEHASH, campaign.id, m.id, m.recipient, sigDeadline)
         );
-        verifyEIP712(domainSeparator, structHash, beneficiarySignature, m.beneficiary);
+        verifyEIP712(domainSeparator, structHash, recipientSignature, m.recipient);
 
-        m.beneficiaryAccepted = true;
-        emit MilestoneAssignmentAccepted(campaign.id, m.id, m.beneficiary, block.timestamp);
+        m.recipientAccepted = true;
+        emit MilestoneAssignmentAccepted(campaign.id, m.id, m.recipient, block.timestamp);
     }
 
     function approveCampaign(
@@ -545,8 +561,8 @@ library TrustFundLib {
 
         for (uint256 i = 0; i < campaign.milestoneCount; i++) {
             Milestone storage m = campaignMilestones[i];
-            if (!m.beneficiaryAccepted) revert BeneficiaryConsentPending(i);
-            validateMilestoneParties(registryAddr, campaign.organizer, m.vendor, m.beneficiary);
+            if (!m.recipientAccepted) revert RecipientConsentPending(i);
+            validateRecipient(registryAddr, campaign.organizer, m.recipient);
         }
 
         campaign.status = CampaignStatus.Active;
@@ -566,7 +582,7 @@ library TrustFundLib {
         Campaign storage campaign,
         Milestone storage milestone,
         address registryAddr,
-        uint256 deliveryWindow
+        uint256 statementWindow
     ) external {
         if (
             msg.sender != campaign.organizer &&
@@ -578,10 +594,7 @@ library TrustFundLib {
             revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Approved);
         }
         if (milestone.flagged) revert MilestoneUnderDispute();
-        (bool vActive, uint8 vType, ) = IRecipientRegistryLib(registryAddr)
-            .getEntityRoleAndVerifier(milestone.vendor);
-        if (!vActive || vType == 1) revert VendorNotVerified(milestone.vendor);
-        if (vType == 2) revert DualRoleEntityNotAllowed(milestone.vendor);
+        requireActiveRecipient(registryAddr, milestone.recipient);
 
         uint256 payout = milestone.requestedAmount;
         uint256 availableEscrow = campaign.raisedAmount - campaign.disbursedAmount;
@@ -589,23 +602,22 @@ library TrustFundLib {
             revert InsufficientEscrowBalance(availableEscrow, payout);
         }
 
-        uint256 deliveryDeadline = block.timestamp + deliveryWindow;
+        uint256 statementDeadline = block.timestamp + statementWindow;
 
         milestone.status = MilestoneStatus.Disbursed;
         milestone.disbursedAmount = payout;
         milestone.disbursedAt = block.timestamp;
-        milestone.deliveryDeadline = deliveryDeadline;
+        milestone.statementDeadline = statementDeadline;
         campaign.disbursedAmount += payout;
 
-        transferAsset(campaign.token, milestone.vendor, payout);
+        transferAsset(campaign.token, milestone.recipient, payout);
 
         emit FundsDisbursed(
             campaign.id,
             milestone.id,
-            milestone.vendor,
-            milestone.beneficiary,
+            milestone.recipient,
             payout,
-            deliveryDeadline,
+            statementDeadline,
             block.timestamp
         );
     }
@@ -615,34 +627,28 @@ library TrustFundLib {
         CampaignMeta storage meta,
         mapping(uint256 => Milestone) storage campaignMilestones,
         address registryAddr,
-        bytes32 domainSeparator,
         uint256 donationCount,
         uint256 milestoneId,
         uint256 requestedAmount,
         string calldata proofCID,
-        bytes32 proofHash,
-        uint256 sigDeadline,
-        bytes calldata vendorSignature
+        bytes32 proofHash
     ) external {
         if (msg.sender != campaign.organizer) revert Unauthorized();
         if (campaign.raisedAmount < campaign.goalAmount) revert GoalNotYetMet();
         if (bytes(proofCID).length == 0 || proofHash == bytes32(0)) revert EmptyInput();
         checkLen(proofCID, MAX_SHORT_STR);
         if (requestedAmount == 0) revert InvalidAmount();
-        if (block.timestamp > sigDeadline) revert SignatureExpired();
 
         for (uint256 i = 0; i < campaign.milestoneCount; i++) {
             if (campaignMilestones[i].status == MilestoneStatus.Voting) {
                 revert AnotherMilestoneVoting();
             }
         }
+        // Advance -> settle -> next advance: a new tranche opens only after the previous tranche's
+        // expense statement has been accepted.
         for (uint256 i = 0; i < milestoneId; i++) {
-            MilestoneStatus prevStatus = campaignMilestones[i].status;
-            if (
-                prevStatus != MilestoneStatus.Disbursed &&
-                prevStatus != MilestoneStatus.Confirmed
-            ) {
-                revert PreviousMilestoneNotDisbursed();
+            if (campaignMilestones[i].status != MilestoneStatus.Confirmed) {
+                revert PreviousMilestoneNotSettled(i);
             }
         }
 
@@ -650,10 +656,7 @@ library TrustFundLib {
         if (milestone.status != MilestoneStatus.Locked) {
             revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Locked);
         }
-        (bool vActive, uint8 vType, ) = IRecipientRegistryLib(registryAddr)
-            .getEntityRoleAndVerifier(milestone.vendor);
-        if (!vActive || vType == 1) revert VendorNotVerified(milestone.vendor);
-        if (vType == 2) revert DualRoleEntityNotAllowed(milestone.vendor);
+        requireActiveRecipient(registryAddr, milestone.recipient);
 
         uint256 availableEscrow = campaign.raisedAmount > campaign.disbursedAmount
             ? campaign.raisedAmount - campaign.disbursedAmount
@@ -664,21 +667,6 @@ library TrustFundLib {
         if (requestedAmount > maxAllowed) {
             revert RequestedAmountExceedsCap(requestedAmount, maxAllowed);
         }
-
-        bytes32 structHash = keccak256(
-            abi.encode(
-                INVOICE_TYPEHASH,
-                campaign.id,
-                milestoneId,
-                milestone.voteRound,
-                requestedAmount,
-                milestone.vendor,
-                milestone.beneficiary,
-                proofHash,
-                sigDeadline
-            )
-        );
-        verifyEIP712(domainSeparator, structHash, vendorSignature, milestone.vendor);
 
         // N7: Pin governance snapshot to the exact donation when campaign goal was first reached,
         // so late post-goal whale donations can never dilute early donors across rounds or milestones.
@@ -738,13 +726,14 @@ library TrustFundLib {
         if (
             m.status != MilestoneStatus.Voting &&
             m.status != MilestoneStatus.Approved &&
-            m.status != MilestoneStatus.Disbursed
+            m.status != MilestoneStatus.Disbursed &&
+            m.status != MilestoneStatus.Reported
         ) {
             revert InvalidMilestoneStatus(m.status, MilestoneStatus.Voting);
         }
 
-        if (m.status == MilestoneStatus.Disbursed) {
-            disputes.preDisputeStatus[campaignId][milestoneId] = MilestoneStatus.Disbursed;
+        if (m.status == MilestoneStatus.Disbursed || m.status == MilestoneStatus.Reported) {
+            disputes.preDisputeStatus[campaignId][milestoneId] = m.status;
             m.status = MilestoneStatus.Disputed;
         }
 
@@ -790,12 +779,10 @@ library TrustFundLib {
         );
 
         if (dismissFlag) {
-            if (
-                milestone.status == MilestoneStatus.Disputed &&
-                disputes.preDisputeStatus[campaignId][milestoneId] == MilestoneStatus.Disbursed &&
-                !milestone.deliveryOverdueFlagged
-            ) {
-                milestone.status = MilestoneStatus.Disbursed;
+            if (milestone.status == MilestoneStatus.Disputed) {
+                milestone.status = disputes.preDisputeStatus[campaignId][milestoneId];
+                // A dismissed flag must not cost the recipient its time to file the statement.
+                if (milestone.status == MilestoneStatus.Disbursed) extendStatementDeadline(milestone);
             }
             disputes.forfeitedBonds += bond;
         } else {
@@ -816,18 +803,26 @@ library TrustFundLib {
         }
     }
 
-    function confirmReceipt(
+    function extendStatementDeadline(Milestone storage milestone) internal {
+        uint256 extended = block.timestamp + REVIEW_WINDOW;
+        if (milestone.statementDeadline < extended) milestone.statementDeadline = extended;
+    }
+
+    /**
+     * @notice Recipient accounts for the money it received: total spent plus the hash of an
+     *         itemized expense statement (one line per invoice). EIP-712 signed by the recipient,
+     *         so a relayer can submit it for wallets holding no gas.
+     */
+    function submitStatement(
         Campaign storage campaign,
-        CampaignMeta storage meta,
-        mapping(uint256 => Milestone) storage campaignMilestones,
+        Milestone storage milestone,
         bytes32 domainSeparator,
-        uint256 milestoneId,
-        string calldata deliveryProofCID,
-        bytes32 deliveryProofHash,
+        uint256 spentAmount,
+        string calldata statementCID,
+        bytes32 statementHash,
         uint256 sigDeadline,
-        bytes calldata beneficiarySignature
+        bytes calldata recipientSignature
     ) external {
-        Milestone storage milestone = campaignMilestones[milestoneId];
         if (
             milestone.status != MilestoneStatus.Disbursed &&
             milestone.status != MilestoneStatus.Disputed
@@ -835,60 +830,134 @@ library TrustFundLib {
             revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Disbursed);
         }
         if (milestone.flagged) revert MilestoneUnderDispute();
-        if (bytes(deliveryProofCID).length == 0 || deliveryProofHash == bytes32(0)) {
-            revert EmptyInput();
+        if (bytes(statementCID).length == 0 || statementHash == bytes32(0)) revert EmptyInput();
+        checkLen(statementCID, MAX_SHORT_STR);
+        if (spentAmount == 0 || spentAmount > milestone.disbursedAmount) {
+            revert SpentAmountInvalid(spentAmount, milestone.disbursedAmount);
         }
-        checkLen(deliveryProofCID, MAX_SHORT_STR);
         if (block.timestamp > sigDeadline) revert SignatureExpired();
 
         bytes32 structHash = keccak256(
             abi.encode(
-                DELIVERY_TYPEHASH,
+                STATEMENT_TYPEHASH,
                 campaign.id,
-                milestoneId,
-                milestone.vendor,
-                milestone.beneficiary,
+                milestone.id,
+                milestone.statementRound,
+                milestone.recipient,
                 milestone.disbursedAmount,
-                deliveryProofHash,
+                spentAmount,
+                statementHash,
                 sigDeadline
             )
         );
-        verifyEIP712(domainSeparator, structHash, beneficiarySignature, milestone.beneficiary);
+        verifyEIP712(domainSeparator, structHash, recipientSignature, milestone.recipient);
 
-        milestone.deliveryProofCID = deliveryProofCID;
-        milestone.deliveryProofHash = deliveryProofHash;
+        milestone.spentAmount = spentAmount;
+        milestone.statementCID = statementCID;
+        milestone.statementHash = statementHash;
+        milestone.reviewDeadline = block.timestamp + REVIEW_WINDOW;
+        milestone.reviewNote = "";
+        milestone.overdueFlagged = false;
+        milestone.reportedAt = block.timestamp;
+        milestone.status = MilestoneStatus.Reported;
+
+        emit StatementSubmitted(
+            campaign.id,
+            milestone.id,
+            milestone.recipient,
+            milestone.statementRound,
+            spentAmount,
+            statementCID,
+            statementHash,
+            milestone.reviewDeadline,
+            block.timestamp
+        );
+    }
+
+    /// @notice An independent verifier accepts the statement or returns it with a reason.
+    function reviewStatement(
+        Campaign storage campaign,
+        CampaignMeta storage meta,
+        mapping(uint256 => Milestone) storage campaignMilestones,
+        address registryAddr,
+        uint256 milestoneId,
+        bool accept,
+        string calldata note
+    ) external {
+        Milestone storage milestone = campaignMilestones[milestoneId];
+        if (milestone.status != MilestoneStatus.Reported) {
+            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Reported);
+        }
+        requireIndependentReviewer(registryAddr, milestone.recipient, msg.sender);
+        if (bytes(note).length == 0) revert EmptyInput();
+        checkLen(note, MAX_LONG_STR);
+        milestone.reviewNote = note;
+
+        if (accept) {
+            settleMilestone(campaign, meta, campaignMilestones, milestoneId, false);
+        } else {
+            milestone.status = MilestoneStatus.Disbursed;
+            milestone.statementRound += 1; // Old signature can no longer be replayed
+            extendStatementDeadline(milestone);
+            emit StatementReturned(
+                campaign.id,
+                milestoneId,
+                msg.sender,
+                milestone.statementDeadline,
+                note,
+                block.timestamp
+            );
+        }
+    }
+
+    /// @notice Liveness: if no verifier acts within REVIEW_WINDOW and no donor flagged the
+    ///         statement, anyone can settle it so an idle verifier cannot freeze a campaign.
+    function finalizeStatement(
+        Campaign storage campaign,
+        CampaignMeta storage meta,
+        mapping(uint256 => Milestone) storage campaignMilestones,
+        uint256 milestoneId
+    ) external {
+        Milestone storage milestone = campaignMilestones[milestoneId];
+        if (milestone.status != MilestoneStatus.Reported) {
+            revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Reported);
+        }
+        if (block.timestamp <= milestone.reviewDeadline) {
+            revert ReviewWindowStillOpen(milestone.reviewDeadline);
+        }
+        settleMilestone(campaign, meta, campaignMilestones, milestoneId, true);
+    }
+
+    function settleMilestone(
+        Campaign storage campaign,
+        CampaignMeta storage meta,
+        mapping(uint256 => Milestone) storage campaignMilestones,
+        uint256 milestoneId,
+        bool afterReviewWindow
+    ) internal {
+        Milestone storage milestone = campaignMilestones[milestoneId];
         milestone.status = MilestoneStatus.Confirmed;
         milestone.confirmedAt = block.timestamp;
 
-        emit ReceiptConfirmed(
+        emit StatementAccepted(
             campaign.id,
             milestoneId,
-            milestone.beneficiary,
-            deliveryProofCID,
-            deliveryProofHash,
+            msg.sender,
+            milestone.spentAmount,
+            afterReviewWindow,
+            milestone.reviewNote,
             block.timestamp
         );
 
-        if (campaign.status == CampaignStatus.Active) {
-            bool allConfirmed = true;
-            for (uint256 i = 0; i < campaign.milestoneCount; i++) {
-                if (campaignMilestones[i].status != MilestoneStatus.Confirmed) {
-                    allConfirmed = false;
-                    break;
-                }
-            }
-            if (allConfirmed) {
-                campaign.status = CampaignStatus.Completed;
-                if (meta.refundOpenedAt == 0) {
-                    meta.refundOpenedAt = block.timestamp;
-                }
-                emit CampaignCompleted(
-                    campaign.id,
-                    campaign.disbursedAmount,
-                    block.timestamp
-                );
-            }
+        if (campaign.status != CampaignStatus.Active) return;
+        for (uint256 i = 0; i < campaign.milestoneCount; i++) {
+            if (campaignMilestones[i].status != MilestoneStatus.Confirmed) return;
         }
+        campaign.status = CampaignStatus.Completed;
+        if (meta.refundOpenedAt == 0) {
+            meta.refundOpenedAt = block.timestamp;
+        }
+        emit CampaignCompleted(campaign.id, campaign.disbursedAmount, block.timestamp);
     }
 
     function finalizeOverdueMilestone(
@@ -903,11 +972,13 @@ library TrustFundLib {
         ) {
             revert InvalidMilestoneStatus(milestone.status, MilestoneStatus.Disbursed);
         }
-        uint256 finalizeAt = milestone.deliveryDeadline + DELIVERY_GRACE_PERIOD;
-        if (milestone.deliveryDeadline == 0 || block.timestamp <= finalizeAt) {
-            revert DeliveryGracePeriodNotElapsed(finalizeAt);
+        // While a donor flag is open the recipient is not allowed to file, so it cannot be overdue.
+        if (milestone.flagged) revert MilestoneUnderDispute();
+        uint256 finalizeAt = milestone.statementDeadline + STATEMENT_GRACE_PERIOD;
+        if (milestone.statementDeadline == 0 || block.timestamp <= finalizeAt) {
+            revert GracePeriodNotElapsed(finalizeAt);
         }
-        markMilestoneUnconfirmed(campaign, meta, milestone, registryAddr, "Unconfirmed after grace");
+        markMilestoneUnconfirmed(campaign, meta, milestone, registryAddr, "No expense statement");
     }
 
     function sweepUnclaimedAndDust(
@@ -1011,14 +1082,13 @@ library TrustFundLib {
         string memory suspendReason
     ) public {
         milestone.status = MilestoneStatus.Unconfirmed;
-        milestone.deliveryOverdueFlagged = true;
-        IRecipientRegistryLib(registryAddr).suspendByProtocol(milestone.vendor, suspendReason);
+        milestone.overdueFlagged = true;
+        IRecipientRegistryLib(registryAddr).suspendByProtocol(milestone.recipient, suspendReason);
 
         emit MilestoneUnconfirmed(
             campaign.id,
             milestone.id,
-            milestone.vendor,
-            milestone.beneficiary,
+            milestone.recipient,
             block.timestamp
         );
 

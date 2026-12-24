@@ -14,12 +14,7 @@ export enum MilestoneStatus {
   Confirmed = 4,
   Disputed = 5,
   Unconfirmed = 6,
-}
-
-export enum EntityType {
-  Vendor = 0,
-  Beneficiary = 1,
-  Both = 2,
+  Reported = 7,
 }
 
 export enum ApplicationStatus {
@@ -28,12 +23,6 @@ export enum ApplicationStatus {
   Approved = 2,
   Rejected = 3,
 }
-
-export const ENTITY_TYPE_LABELS: Record<EntityType, string> = {
-  [EntityType.Vendor]: "Vendor (Supplier)",
-  [EntityType.Beneficiary]: "Beneficiary (Receiver)",
-  [EntityType.Both]: "Vendor & Beneficiary",
-};
 
 export const CAMPAIGN_CATEGORIES = [
   "Disaster Relief",
@@ -47,7 +36,6 @@ export interface RegisteredEntityData {
   wallet: string;
   orgName: string;
   category: string;
-  entityType: EntityType;
   legalDocCID: string;
   legalDocHash: string;
   verifiedBy: string;
@@ -91,32 +79,32 @@ export interface MilestoneData {
   amount: bigint;
   requestedAmount: bigint;
   disbursedAmount: bigint;
-  vendor: string;
-  vendorName: string;
-  beneficiary: string;
-  beneficiaryName: string;
-  beneficiaryAccepted: boolean;
-  /** Aliases kept for chart/utility clarity */
+  spentAmount: bigint;
   recipient: string;
   recipientName: string;
+  recipientAccepted: boolean;
   requestProofCID: string;
   requestProofHash: string;
-  deliveryProofCID: string;
-  deliveryProofHash: string;
+  statementCID: string;
+  statementHash: string;
   snapshotDonationId: number;
   snapshotRaised: bigint;
   approvalWeight: bigint;
   rejectionWeight: bigint;
   voteRound: number;
   voteDeadline: number;
-  deliveryDeadline: number;
+  statementDeadline: number;
+  reviewDeadline: number;
+  statementRound: number;
+  reviewNote: string;
   verifierEndorsed: boolean;
   flagged: boolean;
   flagReason: string;
-  deliveryOverdueFlagged: boolean;
+  overdueFlagged: boolean;
   status: MilestoneStatus;
   requestedAt: number;
   disbursedAt: number;
+  reportedAt: number;
   confirmedAt: number;
 }
 
@@ -141,7 +129,10 @@ export interface AuditEvent {
   campaignId: number;
   actor: string;
   summary: string;
-  amountEth?: string;
+  /** Display text including the asset symbol, e.g. "880 USDC" */
+  amount?: string;
+  /** Exact amount in the smallest unit of the campaign asset */
+  rawAmount?: bigint;
   txHash: string;
   blockNumber: number;
   timestamp: number;
@@ -158,23 +149,6 @@ export interface GovernanceProposalData {
   eta: number;
   executed: boolean;
   cancelled: boolean;
-}
-
-export interface VoucherProgramData {
-  id: number;
-  campaignId: number;
-  sponsor: string;
-  token: string;
-  unitValue: bigint;
-  maxSupply: number;
-  issuedCount: number;
-  redeemedCount: number;
-  expiry: number;
-  title: string;
-  category: string;
-  metadataCID: string;
-  reclaimed: boolean;
-  myBalance?: number;
 }
 
 export interface CampaignMetaData {
@@ -198,7 +172,7 @@ export interface CampaignBundle {
 }
 
 // ============================================================================
-// Structured JSON Proof Schemas (Phase B)
+// Structured JSON proof schemas
 // ============================================================================
 
 export interface ProposalProof {
@@ -207,7 +181,7 @@ export interface ProposalProof {
   summary: string;
   location: string;
   targetBeneficiaries: string;
-  budgetBreakdown?: Array<{ item: string; estimatedEth: string }>;
+  budgetBreakdown?: Array<{ item: string; estimated: string }>;
 }
 
 export interface DueDiligenceProof {
@@ -217,37 +191,61 @@ export interface DueDiligenceProof {
   notes: string;
 }
 
-export interface InvoiceLineItem {
+export interface ProofAttachment {
+  cid: string;
+  sha256: string;
+  name: string;
+}
+
+export interface EstimateLineItem {
   description: string;
   qty: number;
-  unitEth: string;
-  subtotalEth: string;
+  unitPrice: string;
+  subtotal: string;
 }
 
-export interface InvoiceProof {
-  type: "invoice";
-  invoiceNumber: string;
-  vendor: string;
-  beneficiary: string;
-  requestedEth: string;
-  plannedEth: string;
+/** Budget request submitted BEFORE payout (company equivalent: advance request + quotation). */
+export interface EstimateProof {
+  type: "estimate";
+  estimateNumber: string;
+  recipient: string;
+  asset: "ETH" | "USDC";
+  requestedAmount: string;
+  plannedAmount: string;
   savingsNote?: string;
-  lineItems: InvoiceLineItem[];
-  attachmentCid?: string;
-  attachmentName?: string;
+  lineItems: EstimateLineItem[];
+  attachment?: ProofAttachment;
 }
 
-export interface DeliveryImpactProof {
-  type: "delivery_impact";
-  confirmedBy: string;
+export type ExpenseDocType = "e_invoice" | "receipt";
+
+export interface ExpenseLineItem {
+  description: string;
+  docType: ExpenseDocType;
+  sellerName: string;
+  sellerTaxId: string;
+  invoiceSerial: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  amount: string;
+  amountVnd?: number;
+  attachment?: ProofAttachment;
+}
+
+/** Accounts for a payout AFTER spending (company equivalent: settling an advance with red invoices). */
+export interface ExpenseStatementProof {
+  type: "expense_statement";
+  preparedBy: string;
   location: string;
-  deliveryDate: string;
+  statementDate: string;
+  asset: "ETH" | "USDC";
+  receivedAmount: string;
+  totalSpent: string;
+  exchangeRateNote?: string;
+  lineItems: ExpenseLineItem[];
   beneficiariesReached: number;
   unitLabel: string;
-  itemsConfirmed: string[];
   notes: string;
-  attachmentCid?: string;
-  attachmentName?: string;
 }
 
 export const CAMPAIGN_STATUS_META: Record<
@@ -307,28 +305,33 @@ export const MILESTONE_STATUS_META: Record<
     colorHex: "#f59e0b",
   },
   [MilestoneStatus.Approved]: {
-    label: "Approved — Ready to Pay Vendor",
+    label: "Approved — Ready to Pay",
     badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
     colorHex: "#6366f1",
   },
   [MilestoneStatus.Disbursed]: {
-    label: "Paid to Vendor — Awaiting Delivery",
+    label: "Paid — Statement Due",
     badgeClass: "bg-sky-50 text-sky-700 border-sky-200",
     colorHex: "#0284c7",
   },
   [MilestoneStatus.Confirmed]: {
-    label: "Delivery Confirmed by Beneficiary",
+    label: "Settled — Statement Accepted",
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     colorHex: "#10b981",
   },
   [MilestoneStatus.Disputed]: {
-    label: "Disputed — Delivery / Flag Review",
+    label: "Disputed",
     badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
     colorHex: "#f43f5e",
   },
   [MilestoneStatus.Unconfirmed]: {
-    label: "Unconfirmed — Delivery Failed",
+    label: "Not Accounted For",
     badgeClass: "bg-slate-200 text-slate-800 border-slate-300",
     colorHex: "#334155",
+  },
+  [MilestoneStatus.Reported]: {
+    label: "Statement Under Review",
+    badgeClass: "bg-violet-50 text-violet-700 border-violet-200",
+    colorHex: "#7c3aed",
   },
 };

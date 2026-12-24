@@ -1,9 +1,9 @@
 import { CampaignData, MilestoneData, MilestoneStatus } from "../types/charity";
 
 /**
- * Computes actual or expected milestone payout matching TrustFund v3 (P0 hardened):
- * - Disbursed/Confirmed -> actual `disbursedAmount`
- * - Voting/Approved -> exact `requestedAmount` submitted on invoice
+ * Computes actual or expected milestone payout matching TrustFund v4:
+ * - Disbursed/Reported/Confirmed -> actual `disbursedAmount`
+ * - Voting/Approved -> exact `requestedAmount` submitted with the estimate
  * - Locked -> strictly capped at planned `milestone.amount` (overfunding surplus always refunds)
  */
 export function computeExpectedMilestonePayout(
@@ -13,6 +13,7 @@ export function computeExpectedMilestonePayout(
 ): bigint {
   if (
     milestone.status === MilestoneStatus.Disbursed ||
+    milestone.status === MilestoneStatus.Reported ||
     milestone.status === MilestoneStatus.Confirmed ||
     milestone.status === MilestoneStatus.Disputed ||
     milestone.status === MilestoneStatus.Unconfirmed

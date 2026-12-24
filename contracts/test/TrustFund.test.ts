@@ -6,27 +6,23 @@ import {
   RecipientRegistry,
   GovernanceMultisigTimelock,
   MockUSDC,
-  AidVoucher1155,
 } from "../typechain-types";
 import { SignerWithAddress } from "@nomicfoundation/hardhat-ethers/signers";
 
-describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function () {
+describe("TrustFund v4 — Donor -> Escrow -> Recipient -> Expense Statement", function () {
   let registry: RecipientRegistry;
   let trustFund: TrustFund;
   let timelock: GovernanceMultisigTimelock;
   let usdc: MockUSDC;
-  let vouchers: AidVoucher1155;
 
-  let entityVerifier1: SignerWithAddress; // #0 (Beneficiary attestor, Multisig Owner 1)
+  let entityVerifier1: SignerWithAddress; // #0 (Recipient KYC attestor, Multisig Owner 1)
   let organizer: SignerWithAddress;       // #1
   let donor1: SignerWithAddress;          // #2
   let donor2: SignerWithAddress;          // #3
-  let beneficiary1: SignerWithAddress;    // #4
-  let beneficiary2: SignerWithAddress;    // #5
-  let vendor1: SignerWithAddress;         // #6
-  let vendor2: SignerWithAddress;         // #7
+  let recipient1: SignerWithAddress;      // #4
+  let recipient2: SignerWithAddress;      // #5
   let stranger: SignerWithAddress;        // #8
-  let entityVerifier2: SignerWithAddress; // #9 (Vendor attestor, Multisig Owner 2)
+  let entityVerifier2: SignerWithAddress; // #9 (Second entity verifier, Multisig Owner 2)
   let invoiceVerifier: SignerWithAddress; // #10 (Independent Invoice Verifier, Multisig Owner 3)
   let pauser: SignerWithAddress;          // #11 (Dedicated Emergency Pauser)
 
@@ -37,8 +33,9 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
   const DURATION = 14 * 24 * 60 * 60;
   const EXEC_DURATION = 90 * 24 * 60 * 60;
   const VOTE_WINDOW = 7 * 24 * 60 * 60;
-  const DELIVERY_WINDOW = 30 * 24 * 60 * 60;
-  const DELIVERY_GRACE = 7 * 24 * 60 * 60;
+  const STATEMENT_WINDOW = 30 * 24 * 60 * 60;
+  const STATEMENT_GRACE = 7 * 24 * 60 * 60;
+  const REVIEW_WINDOW = 7 * 24 * 60 * 60;
   const REFUND_WINDOW = 90 * 24 * 60 * 60;
   const CANCEL_HOLD = 24 * 60 * 60;
   const FLAG_COOLDOWN = 24 * 60 * 60;
@@ -49,27 +46,15 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
   const HASH_2 = ethers.sha256(ethers.toUtf8Bytes("proof-2"));
   const DD_HASH = ethers.sha256(ethers.toUtf8Bytes("due-diligence-1"));
 
-  const INVOICE_TYPES = {
-    InvoiceClaim: [
+  const STATEMENT_TYPES = {
+    ExpenseStatement: [
       { name: "campaignId", type: "uint256" },
       { name: "milestoneId", type: "uint256" },
-      { name: "voteRound", type: "uint256" },
-      { name: "requestedAmount", type: "uint256" },
-      { name: "vendor", type: "address" },
-      { name: "beneficiary", type: "address" },
-      { name: "proofHash", type: "bytes32" },
-      { name: "deadline", type: "uint256" },
-    ],
-  };
-
-  const DELIVERY_TYPES = {
-    DeliveryConfirmation: [
-      { name: "campaignId", type: "uint256" },
-      { name: "milestoneId", type: "uint256" },
-      { name: "vendor", type: "address" },
-      { name: "beneficiary", type: "address" },
+      { name: "statementRound", type: "uint256" },
+      { name: "recipient", type: "address" },
       { name: "disbursedAmount", type: "uint256" },
-      { name: "deliveryProofHash", type: "bytes32" },
+      { name: "spentAmount", type: "uint256" },
+      { name: "statementHash", type: "bytes32" },
       { name: "deadline", type: "uint256" },
     ],
   };
@@ -78,108 +63,109 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     const net = await ethers.provider.getNetwork();
     return {
       name: "TrustFund",
-      version: "3.1",
+      version: "4.0",
       chainId: Number(net.chainId),
       verifyingContract: await trustFund.getAddress(),
     };
   }
 
-  async function signInvoice(
-    signer: SignerWithAddress,
-    params: {
-      campaignId: number;
-      milestoneId: number;
-      voteRound?: number;
-      requestedAmount: bigint;
-      vendor: string;
-      beneficiary: string;
-      proofHash: string;
-      deadline?: bigint;
-    }
-  ) {
-    const deadline = params.deadline ?? BigInt((await time.latest()) + 3600);
-    const sig = await signer.signTypedData(await eip712Domain(), INVOICE_TYPES, {
-      campaignId: BigInt(params.campaignId),
-      milestoneId: BigInt(params.milestoneId),
-      voteRound: BigInt(params.voteRound ?? 1),
-      requestedAmount: params.requestedAmount,
-      vendor: params.vendor,
-      beneficiary: params.beneficiary,
-      proofHash: params.proofHash,
-      deadline,
-    });
-    return { deadline, sig };
+  interface StatementParams {
+    campaignId: number;
+    milestoneId: number;
+    recipient: string;
+    disbursedAmount: bigint;
+    spentAmount?: bigint;
+    statementHash?: string;
+    statementRound?: number;
+    deadline?: bigint;
   }
 
-  async function signDelivery(
-    signer: SignerWithAddress,
-    params: {
-      campaignId: number;
-      milestoneId: number;
-      vendor: string;
-      beneficiary: string;
-      disbursedAmount: bigint;
-      deliveryProofHash: string;
-      deadline?: bigint;
-    }
+  async function signStatement(
+    signer: { signTypedData: SignerWithAddress["signTypedData"] },
+    params: StatementParams
   ) {
     const deadline = params.deadline ?? BigInt((await time.latest()) + 3600);
-    const sig = await signer.signTypedData(await eip712Domain(), DELIVERY_TYPES, {
+    const spentAmount = params.spentAmount ?? params.disbursedAmount;
+    const statementHash = params.statementHash ?? HASH_2;
+    const sig = await signer.signTypedData(await eip712Domain(), STATEMENT_TYPES, {
       campaignId: BigInt(params.campaignId),
       milestoneId: BigInt(params.milestoneId),
-      vendor: params.vendor,
-      beneficiary: params.beneficiary,
+      statementRound: BigInt(params.statementRound ?? 1),
+      recipient: params.recipient,
       disbursedAmount: params.disbursedAmount,
-      deliveryProofHash: params.deliveryProofHash,
+      spentAmount,
+      statementHash,
       deadline,
     });
-    return { deadline, sig };
+    return { deadline, sig, spentAmount, statementHash };
   }
 
   async function requestRelease(
     campaignId: number,
     milestoneId: number,
     amount: bigint,
-    vendorSigner: SignerWithAddress,
-    beneficiaryAddr: string,
-    proofHash = HASH_1,
-    voteRound = 1
+    proofHash = HASH_1
   ) {
-    const { deadline, sig } = await signInvoice(vendorSigner, {
-      campaignId,
-      milestoneId,
-      voteRound,
-      requestedAmount: amount,
-      vendor: vendorSigner.address,
-      beneficiary: beneficiaryAddr,
-      proofHash,
-    });
     return trustFund
       .connect(organizer)
-      .requestMilestoneRelease(campaignId, milestoneId, amount, CID, proofHash, deadline, sig);
+      .requestMilestoneRelease(campaignId, milestoneId, amount, CID, proofHash);
   }
 
-  async function confirmMilestoneDelivery(
+  /** Recipient signs and files its expense statement (status -> Reported). */
+  async function fileStatement(
     campaignId: number,
     milestoneId: number,
-    vendorAddr: string,
-    beneficiarySigner: SignerWithAddress,
+    recipient: SignerWithAddress,
     disbursedAmount: bigint,
-    proofHash = HASH_2,
-    submitter: SignerWithAddress = beneficiarySigner
+    opts: { spentAmount?: bigint; statementRound?: number; submitter?: SignerWithAddress } = {}
   ) {
-    const { deadline, sig } = await signDelivery(beneficiarySigner, {
+    const s = await signStatement(recipient, {
       campaignId,
       milestoneId,
-      vendor: vendorAddr,
-      beneficiary: beneficiarySigner.address,
+      recipient: recipient.address,
       disbursedAmount,
-      deliveryProofHash: proofHash,
+      spentAmount: opts.spentAmount,
+      statementRound: opts.statementRound,
     });
     return trustFund
-      .connect(submitter)
-      .confirmReceipt(campaignId, milestoneId, CID, proofHash, deadline, sig);
+      .connect(opts.submitter ?? recipient)
+      .submitStatement(
+        campaignId,
+        milestoneId,
+        s.spentAmount,
+        CID,
+        s.statementHash,
+        s.deadline,
+        s.sig
+      );
   }
+
+  /** Files the statement and has the independent verifier accept it (status -> Confirmed). */
+  async function settle(
+    campaignId: number,
+    milestoneId: number,
+    recipient: SignerWithAddress,
+    disbursedAmount: bigint
+  ) {
+    await fileStatement(campaignId, milestoneId, recipient, disbursedAmount);
+    return trustFund
+      .connect(invoiceVerifier)
+      .reviewStatement(campaignId, milestoneId, true, "Invoices match the payout");
+  }
+
+  /** Funds the campaign (60/40), gets M1 approved and pays recipient1. */
+  async function fundAndPayFirstMilestone() {
+    const id = await createCampaign(true, true);
+    await trustFund.connect(donor1).donate(id, "D1", { value: ethers.parseEther("0.6") });
+    await trustFund.connect(donor2).donate(id, "D2", { value: ethers.parseEther("0.4") });
+    await requestRelease(id, 0, MS1_AMOUNT);
+    await trustFund.connect(donor1).voteMilestone(id, 0, true);
+    await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
+    return id;
+  }
+
+  const statusOf = async (id: number, m: number) =>
+    Number((await trustFund.getCampaignMilestones(id))[m].status);
 
   beforeEach(async function () {
     [
@@ -187,10 +173,10 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       organizer,
       donor1,
       donor2,
-      beneficiary1,
-      beneficiary2,
-      vendor1,
-      vendor2,
+      recipient1,
+      recipient2,
+      ,
+      ,
       stranger,
       entityVerifier2,
       invoiceVerifier,
@@ -223,10 +209,6 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     usdc = (await UsdcFactory.deploy()) as MockUSDC;
     await usdc.waitForDeployment();
 
-    const VoucherFactory = await ethers.getContractFactory("AidVoucher1155");
-    vouchers = (await VoucherFactory.deploy(await registry.getAddress())) as AidVoucher1155;
-    await vouchers.waitForDeployment();
-
     await registry.connect(entityVerifier1).setProtocolContract(await trustFund.getAddress());
     await registry
       .connect(entityVerifier1)
@@ -242,19 +224,13 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     await registry.connect(entityVerifier1).addPauser(pauser.address);
     await registry.connect(entityVerifier1).removePauser(entityVerifier1.address);
 
-    // 0 = Vendor (attested by entityVerifier2), 1 = Beneficiary (attested by entityVerifier1)
+    // entityVerifier1 performs KYC on both recipients
     await registry
       .connect(entityVerifier1)
-      .registerEntity(beneficiary1.address, "Local Red Cross", "Disaster Relief", 1, CID, HASH_1);
+      .registerEntity(recipient1.address, "Local Red Cross", "Disaster Relief", CID, HASH_1);
     await registry
       .connect(entityVerifier1)
-      .registerEntity(beneficiary2.address, "Ban X School Board", "Education", 1, CID, HASH_2);
-    await registry
-      .connect(entityVerifier2)
-      .registerEntity(vendor1.address, "Central Relief Supplier", "Disaster Relief", 0, CID, HASH_1);
-    await registry
-      .connect(entityVerifier2)
-      .registerEntity(vendor2.address, "Highland Builders", "Education", 0, CID, HASH_2);
+      .registerEntity(recipient2.address, "Ban X School Board", "Education", CID, HASH_2);
   });
 
   async function createCampaign(
@@ -268,7 +244,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     await trustFund.connect(organizer).createCampaign(
       "Vietnam Hope Foundation",
       "Central Vietnam Flood Relief 2026",
-      "Cross-verified Vendor/Beneficiary charity tracking.",
+      "Escrow pays recipients directly; recipients account for spending.",
       "Disaster Relief",
       CID,
       token,
@@ -278,24 +254,22 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       [
         {
           title: "200 Relief Packages",
-          description: "Vendor supplies; Red Cross confirms",
+          description: "Red Cross buys and distributes packages",
           amount: ms1Amt,
-          vendor: vendor1.address,
-          beneficiary: beneficiary1.address,
+          recipient: recipient1.address,
         },
         {
           title: "School Roof Repair",
-          description: "Builders repair; School confirms",
+          description: "School Board repairs the roof",
           amount: ms2Amt,
-          vendor: vendor2.address,
-          beneficiary: beneficiary2.address,
+          recipient: recipient2.address,
         },
       ]
     );
     const id = Number(await trustFund.campaignCount());
     if (accept) {
-      await trustFund.connect(beneficiary1).acceptMilestoneAssignment(id, 0);
-      await trustFund.connect(beneficiary2).acceptMilestoneAssignment(id, 1);
+      await trustFund.connect(recipient1).acceptMilestoneAssignment(id, 0);
+      await trustFund.connect(recipient2).acceptMilestoneAssignment(id, 1);
     }
     if (approve) {
       await trustFund.connect(invoiceVerifier).approveCampaign(id, CID, DD_HASH);
@@ -308,12 +282,12 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await expect(
         registry
           .connect(stranger)
-          .applyForVerification("Mekong Clinic", "Healthcare", 1, CID, HASH_1)
+          .applyForVerification("Mekong Clinic", "Healthcare", CID, HASH_1)
       ).to.emit(registry, "EntityApplied");
 
-      expect(await registry.isActiveBeneficiary(stranger.address)).to.equal(false);
+      expect(await registry.isActiveRecipient(stranger.address)).to.equal(false);
       await registry.connect(entityVerifier1).approveApplication(stranger.address);
-      expect(await registry.isActiveBeneficiary(stranger.address)).to.equal(true);
+      expect(await registry.isActiveRecipient(stranger.address)).to.equal(true);
 
       await registry.connect(entityVerifier1).addEntityVerifier(donor2.address);
       expect(await registry.getEntityVerifiers()).to.include(donor2.address);
@@ -322,63 +296,55 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     });
   });
 
-  describe("2. Core Lifecycle: Beneficiary Consent, Cross-Check, Actual Invoice & Disputes", function () {
-    it("Should require Beneficiary Consent before Invoice Verifier can approve, and allow Beneficiary to decline", async function () {
+  describe("2. Core Lifecycle: Recipient Consent, Direct Payout, Expense Statement & Disputes", function () {
+    it("Should require Recipient consent before the Verifier can approve, and allow a Recipient to decline", async function () {
       const id1 = await createCampaign(false, false);
 
       await expect(
         trustFund.connect(invoiceVerifier).approveCampaign(id1, CID, DD_HASH)
-      ).to.be.revertedWithCustomError(trustFund, "BeneficiaryConsentPending");
+      ).to.be.revertedWithCustomError(trustFund, "RecipientConsentPending");
 
       await expect(
         trustFund
-          .connect(beneficiary1)
+          .connect(recipient1)
           .declineMilestoneAssignment(id1, 0, "No partnership agreement with organizer")
       ).to.emit(trustFund, "MilestoneAssignmentDeclined");
       expect((await trustFund.getCampaign(id1)).status).to.equal(3); // Cancelled
     });
 
-    it("Should pay Vendor directly, verify Beneficiary EIP-712 delivery signature, and refund unspent savings", async function () {
+    it("Should pay the Recipient directly from escrow, settle with an expense statement, and refund unspent savings", async function () {
       const id = await createCampaign(true, true);
       await trustFund.connect(donor1).donate(id, "D1", { value: ethers.parseEther("0.6") });
       await trustFund.connect(donor2).donate(id, "D2", { value: ethers.parseEther("0.4") });
 
       const m1Actual = ethers.parseEther("0.35");
-      await requestRelease(id, 0, m1Actual, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, m1Actual);
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
 
+      // Money goes escrow -> recipient wallet; the organizer never touches it
       await expect(() =>
         trustFund.connect(organizer).releaseMilestoneFunds(id, 0)
-      ).to.changeEtherBalance(vendor1, m1Actual);
+      ).to.changeEtherBalances([trustFund, recipient1], [-m1Actual, m1Actual]);
 
-      // Vendor CANNOT forge Beneficiary's EIP-712 delivery signature!
-      const badDel = await signDelivery(vendor1, {
-        campaignId: id,
-        milestoneId: 0,
-        vendor: vendor1.address,
-        beneficiary: beneficiary1.address,
-        disbursedAmount: m1Actual,
-        deliveryProofHash: HASH_2,
-      });
+      await expect(fileStatement(id, 0, recipient1, m1Actual)).to.emit(
+        trustFund,
+        "StatementSubmitted"
+      );
+      expect(await statusOf(id, 0)).to.equal(7); // Reported, NOT yet Confirmed
       await expect(
-        trustFund
-          .connect(vendor1)
-          .confirmReceipt(id, 0, CID, HASH_2, badDel.deadline, badDel.sig)
-      ).to.be.revertedWithCustomError(trustFund, "InvalidPartySignature");
-
-      await expect(
-        confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, m1Actual, HASH_2)
-      ).to.emit(trustFund, "ReceiptConfirmed");
+        trustFund.connect(invoiceVerifier).reviewStatement(id, 0, true, "Invoices verified")
+      ).to.emit(trustFund, "StatementAccepted");
+      expect(await statusOf(id, 0)).to.equal(4); // Confirmed
 
       const m2Actual = ethers.parseEther("0.55");
-      await requestRelease(id, 1, m2Actual, vendor2, beneficiary2.address, HASH_2, 1);
+      await requestRelease(id, 1, m2Actual);
       await trustFund.connect(donor1).voteMilestone(id, 1, true);
       await expect(() =>
         trustFund.connect(organizer).releaseMilestoneFunds(id, 1)
-      ).to.changeEtherBalance(vendor2, m2Actual);
+      ).to.changeEtherBalance(recipient2, m2Actual);
 
       await expect(
-        confirmMilestoneDelivery(id, 1, vendor2.address, beneficiary2, m2Actual, HASH_2)
+        settle(id, 1, recipient2, m2Actual)
       ).to.emit(trustFund, "CampaignCompleted");
 
       await expect(() => trustFund.connect(donor1).claimRefund(id)).to.changeEtherBalance(
@@ -396,7 +362,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       const id = await createCampaign(true, true);
       await trustFund.connect(donor1).donate(id, "D1", { value: GOAL });
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(id, 0);
 
       await expect(
@@ -421,7 +387,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
   });
 
   describe("3. Security & Regression Protections (P1–P7, Q1–Q6, Reentrancy & Invariant)", function () {
-    it("Blocks unverified vendor/beneficiary (P1), 1-wei spam (P7), and immediate whale cancel griefing (Q1)", async function () {
+    it("Blocks unverified recipient (P1), 1-wei spam (P7), and immediate whale cancel griefing (Q1)", async function () {
       await expect(
         trustFund.connect(organizer).createCampaign(
           "Fake",
@@ -438,12 +404,11 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
               title: "M",
               description: "D",
               amount: GOAL,
-              vendor: stranger.address,
-              beneficiary: beneficiary1.address,
+              recipient: stranger.address,
             },
           ]
         )
-      ).to.be.revertedWithCustomError(trustFund, "VendorNotVerified");
+      ).to.be.revertedWithCustomError(trustFund, "RecipientNotVerified");
 
       const id = await createCampaign(true, true);
       await expect(
@@ -457,13 +422,13 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       ).to.be.revertedWithCustomError(trustFund, "CancelHoldingPeriodNotMet");
     });
 
-    it("Blocks revoked vendor payout (Q2), parallel voting (Q3), late whale snapshot (P5), and flags overdue delivery (Q6)", async function () {
+    it("Blocks revoked recipient payout (Q2), parallel voting (Q3), late whale snapshot (P5), and flags overdue statement (Q6)", async function () {
       const id = await createCampaign(true, true);
       await trustFund.connect(donor1).donate(id, "Honest", { value: GOAL });
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
 
       await expect(
-        requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1)
+        requestRelease(id, 1, MS2_AMOUNT)
       ).to.be.revertedWithCustomError(trustFund, "AnotherMilestoneVoting");
 
       await trustFund.connect(donor2).donate(id, "Late whale", { value: ethers.parseEther("2.0") });
@@ -472,29 +437,25 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       ).to.be.revertedWithCustomError(trustFund, "NotEligibleAtSnapshot");
 
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
-      await registry.connect(entityVerifier2).revokeEntity(vendor1.address, "Fraud");
+      await registry.connect(entityVerifier1).revokeEntity(recipient1.address, "Fraud");
       await expect(
         trustFund.connect(organizer).releaseMilestoneFunds(id, 0)
-      ).to.be.revertedWithCustomError(trustFund, "VendorNotVerified");
+      ).to.be.revertedWithCustomError(trustFund, "RecipientNotVerified");
 
       await registry
-        .connect(entityVerifier2)
-        .registerEntity(
-          vendor1.address,
-          "Central Relief Supplier",
-          "Disaster Relief",
-          0,
-          CID,
-          HASH_1
-        );
+        .connect(entityVerifier1)
+        .registerEntity(recipient1.address, "Local Red Cross", "Disaster Relief", CID, HASH_1);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
 
-      await time.increase(DELIVERY_WINDOW + 10);
-      await expect(trustFund.connect(donor1).flagOverdueDelivery(id, 0)).to.emit(
+      await expect(
+        trustFund.connect(donor1).flagOverdueStatement(id, 0)
+      ).to.be.revertedWithCustomError(trustFund, "StatementNotOverdue");
+      await time.increase(STATEMENT_WINDOW + 10);
+      await expect(trustFund.connect(donor1).flagOverdueStatement(id, 0)).to.emit(
         trustFund,
-        "DeliveryOverdueFlagged"
+        "StatementOverdueFlagged"
       );
-      expect(await registry.isActiveVendor(vendor1.address)).to.equal(false);
+      expect(await registry.isActiveRecipient(recipient1.address)).to.equal(false);
     });
 
     it("Blocks Reentrancy on claimRefund & preserves global balance invariant", async function () {
@@ -525,7 +486,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await trustFund.connect(donor1).donate(id, "D1", { value: ethers.parseEther("0.85") });
       await trustFund.connect(donor2).donate(id, "D2", { value: ethers.parseEther("0.15") });
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(id, 0);
       await time.increase(VOTE_WINDOW + 10);
 
@@ -534,7 +495,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       expect(milestones[0].status).to.equal(0);
       expect(milestones[0].voteRound).to.equal(2n);
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 2);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await trustFund.connect(donor2).voteMilestone(id, 0, true);
       await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(id, 0);
       await time.increase(VOTE_WINDOW + 10);
@@ -551,27 +512,27 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await trustFund.connect(donor2).donate(id, "D2", { value: ethers.parseEther("0.20") });
       await trustFund.connect(stranger).donate(id, "D3", { value: ethers.parseEther("0.20") });
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await trustFund.connect(donor2).voteMilestone(id, 0, true);
       await time.increase(VOTE_WINDOW + 10);
       await expect(trustFund.finalizeMilestoneVote(id, 0)).to.emit(trustFund, "MilestoneRejected");
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 2);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await trustFund.connect(donor2).voteMilestone(id, 0, true);
       await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(id, 0);
       await time.increase(VOTE_WINDOW + 10);
       await expect(trustFund.finalizeMilestoneVote(id, 0)).to.emit(trustFund, "MilestoneApproved");
 
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
-      await confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, MS1_AMOUNT, HASH_2);
+      await settle(id, 0, recipient1, MS1_AMOUNT);
 
-      await requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1);
+      await requestRelease(id, 1, MS2_AMOUNT);
       await trustFund.connect(donor2).voteMilestone(id, 1, false);
       await trustFund.connect(invoiceVerifier).verifierEndorseMilestone(id, 1);
       await time.increase(VOTE_WINDOW + 10);
       await expect(trustFund.finalizeMilestoneVote(id, 1)).to.emit(trustFund, "MilestoneRejected");
 
-      await requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 2);
+      await requestRelease(id, 1, MS2_AMOUNT);
       await trustFund.connect(donor2).voteMilestone(id, 1, true);
       await trustFund.connect(stranger).voteMilestone(id, 1, true);
       await time.increase(VOTE_WINDOW + 10);
@@ -587,25 +548,25 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       expect(await trustFund.getMilestoneMaxBudget(id, 1)).to.equal(MS2_AMOUNT);
 
       await expect(
-        requestRelease(id, 0, ethers.parseEther("0.41"), vendor1, beneficiary1.address, HASH_1, 1)
+        requestRelease(id, 0, ethers.parseEther("0.41"))
       ).to.be.revertedWithCustomError(trustFund, "RequestedAmountExceedsCap");
 
       const m1Amt = ethers.parseEther("0.38");
-      await requestRelease(id, 0, m1Amt, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, m1Amt);
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
-      await confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, m1Amt, HASH_2);
+      await settle(id, 0, recipient1, m1Amt);
 
       expect(await trustFund.getMilestoneMaxBudget(id, 1)).to.equal(MS2_AMOUNT);
       await expect(
-        requestRelease(id, 1, ethers.parseEther("1.62"), vendor2, beneficiary2.address, HASH_2, 1)
+        requestRelease(id, 1, ethers.parseEther("1.62"))
       ).to.be.revertedWithCustomError(trustFund, "RequestedAmountExceedsCap");
 
-      await requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1);
+      await requestRelease(id, 1, MS2_AMOUNT);
       await trustFund.connect(donor1).voteMilestone(id, 1, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 1);
       await expect(
-        confirmMilestoneDelivery(id, 1, vendor2.address, beneficiary2, MS2_AMOUNT, HASH_2)
+        settle(id, 1, recipient2, MS2_AMOUNT)
       ).to.emit(trustFund, "CampaignCompleted");
 
       await expect(() => trustFund.connect(donor1).claimRefund(id)).to.changeEtherBalance(
@@ -619,15 +580,14 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       expect(await ethers.provider.getBalance(await trustFund.getAddress())).to.equal(0n);
     });
 
-    it("N5: Blocks dual-role (Both) entities, vendor==beneficiary, and same-attestor vendor/beneficiary pairs", async function () {
+    it("N5: Organizer cannot name itself recipient, and a recipient's KYC attestor cannot endorse or settle for it", async function () {
       await registry
-        .connect(entityVerifier2)
-        .registerEntity(stranger.address, "Dual Role Org", "Disaster Relief", 2, CID, HASH_1);
-
+        .connect(entityVerifier1)
+        .registerEntity(organizer.address, "Organizer Shell Org", "Education", CID, HASH_1);
       await expect(
         trustFund.connect(organizer).createCampaign(
           "Org",
-          "Dual Vendor Test",
+          "Self Dealing Test",
           "Desc",
           "Disaster Relief",
           CID,
@@ -635,212 +595,119 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
           GOAL,
           DURATION,
           EXEC_DURATION,
-          [
-            {
-              title: "M1",
-              description: "D1",
-              amount: GOAL,
-              vendor: stranger.address,
-              beneficiary: beneficiary1.address,
-            },
-          ]
-        )
-      ).to.be.revertedWithCustomError(trustFund, "DualRoleEntityNotAllowed");
-
-      await expect(
-        trustFund.connect(organizer).createCampaign(
-          "Org",
-          "Same Addr Test",
-          "Desc",
-          "Disaster Relief",
-          CID,
-          ethers.ZeroAddress,
-          GOAL,
-          DURATION,
-          EXEC_DURATION,
-          [
-            {
-              title: "M1",
-              description: "D1",
-              amount: GOAL,
-              vendor: stranger.address,
-              beneficiary: stranger.address,
-            },
-          ]
+          [{ title: "M1", description: "D1", amount: GOAL, recipient: organizer.address }]
         )
       ).to.be.revertedWithCustomError(trustFund, "SelfDealingNotAllowed");
 
-      await registry
-        .connect(entityVerifier1)
-        .registerEntity(
-          stranger.address,
-          "Same Attestor Vendor",
-          "Disaster Relief",
-          0,
-          CID,
-          HASH_1
-        );
-
-      await expect(
-        trustFund.connect(organizer).createCampaign(
-          "Org",
-          "Same Attestor Test",
-          "Desc",
-          "Disaster Relief",
-          CID,
-          ethers.ZeroAddress,
-          GOAL,
-          DURATION,
-          EXEC_DURATION,
-          [
-            {
-              title: "M1",
-              description: "D1",
-              amount: GOAL,
-              vendor: stranger.address,
-              beneficiary: beneficiary1.address,
-            },
-          ]
-        )
-      ).to.be.revertedWithCustomError(trustFund, "SameAttestorNotAllowed");
-
+      // Recipient revoked between creation and approval -> approval blocked
       const pendingId = await createCampaign(true, false);
-      await registry
-        .connect(entityVerifier1)
-        .registerEntity(vendor1.address, "Re-attested Vendor", "Disaster Relief", 0, CID, HASH_1);
+      await registry.connect(entityVerifier1).revokeEntity(recipient2.address, "Licence expired");
       await expect(
         trustFund.connect(invoiceVerifier).approveCampaign(pendingId, CID, DD_HASH)
+      ).to.be.revertedWithCustomError(trustFund, "RecipientNotVerified");
+      await registry
+        .connect(entityVerifier1)
+        .registerEntity(recipient2.address, "Ban X School Board", "Education", CID, HASH_2);
+
+      // Four-eyes: entityVerifier1 KYC'd recipient1, so even with INVOICE_VERIFIER_ROLE it is barred
+      await registry.connect(entityVerifier1).addInvoiceVerifier(entityVerifier1.address);
+      const id = await createCampaign(true, true);
+      await trustFund.connect(donor1).donate(id, "D1", { value: GOAL });
+      await requestRelease(id, 0, MS1_AMOUNT);
+      await expect(
+        trustFund.connect(entityVerifier1).verifierEndorseMilestone(id, 0)
+      ).to.be.revertedWithCustomError(trustFund, "SameAttestorNotAllowed");
+      await trustFund.connect(donor1).voteMilestone(id, 0, true);
+      await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
+      await fileStatement(id, 0, recipient1, MS1_AMOUNT);
+      await expect(
+        trustFund.connect(entityVerifier1).reviewStatement(id, 0, true, "Looks fine to me")
       ).to.be.revertedWithCustomError(trustFund, "SameAttestorNotAllowed");
     });
   });
 
-  describe("5. P1 Hardening: EIP-712 Signatures (N1), Delivery-Overdue Exit (N4), Flag Bond & Cooldown (N8), Role Split & Multisig+Timelock (N1)", function () {
-    it("N1 (EIP-712): Rejects forged/tampered/expired/replayed Vendor invoice signatures and allows relayed Beneficiary delivery signatures", async function () {
-      const id = await createCampaign(true, true);
-      await trustFund.connect(donor1).donate(id, "D1", { value: GOAL });
-
-      // 1. Forged signature signed by organizer instead of vendor1
-      const forged = await signInvoice(organizer, {
+  describe("5. P1 Hardening: EIP-712 Statement Signatures (N1), Overdue Exit (N4), Flag Bond & Cooldown (N8), Role Split & Multisig+Timelock (N1)", function () {
+    it("N1 (EIP-712): Rejects forged/tampered/expired statement signatures and allows relayed ones", async function () {
+      const id = await fundAndPayFirstMilestone();
+      const base = {
         campaignId: id,
         milestoneId: 0,
-        requestedAmount: MS1_AMOUNT,
-        vendor: vendor1.address,
-        beneficiary: beneficiary1.address,
-        proofHash: HASH_1,
-      });
-      await expect(
+        recipient: recipient1.address,
+        disbursedAmount: MS1_AMOUNT,
+      };
+      const submit = (
+        s: Awaited<ReturnType<typeof signStatement>>,
+        over: { spent?: bigint; hash?: string } = {}
+      ) =>
         trustFund
-          .connect(organizer)
-          .requestMilestoneRelease(id, 0, MS1_AMOUNT, CID, HASH_1, forged.deadline, forged.sig)
-      ).to.be.revertedWithCustomError(trustFund, "InvalidPartySignature");
-
-      // 2. Tampered requestedAmount with valid vendor1 signature for 0.35 ETH
-      const validFor35 = await signInvoice(vendor1, {
-        campaignId: id,
-        milestoneId: 0,
-        requestedAmount: ethers.parseEther("0.35"),
-        vendor: vendor1.address,
-        beneficiary: beneficiary1.address,
-        proofHash: HASH_1,
-      });
-      await expect(
-        trustFund
-          .connect(organizer)
-          .requestMilestoneRelease(
+          .connect(stranger)
+          .submitStatement(
             id,
             0,
-            MS1_AMOUNT,
+            over.spent ?? s.spentAmount,
             CID,
-            HASH_1,
-            validFor35.deadline,
-            validFor35.sig
-          )
-      ).to.be.revertedWithCustomError(trustFund, "InvalidPartySignature");
+            over.hash ?? s.statementHash,
+            s.deadline,
+            s.sig
+          );
 
-      // 3. Expired signature deadline
-      const expiredDeadline = BigInt((await time.latest()) - 10);
-      const expired = await signInvoice(vendor1, {
-        campaignId: id,
-        milestoneId: 0,
-        requestedAmount: MS1_AMOUNT,
-        vendor: vendor1.address,
-        beneficiary: beneficiary1.address,
-        proofHash: HASH_1,
-        deadline: expiredDeadline,
+      // 1. Organizer cannot forge the recipient's statement
+      await expect(submit(await signStatement(organizer, base))).to.be.revertedWithCustomError(
+        trustFund,
+        "InvalidPartySignature"
+      );
+
+      // 2. Relayer cannot change the signed total or swap the document
+      const valid = await signStatement(recipient1, {
+        ...base,
+        spentAmount: ethers.parseEther("0.35"),
       });
-      await expect(
-        trustFund
-          .connect(organizer)
-          .requestMilestoneRelease(id, 0, MS1_AMOUNT, CID, HASH_1, expired.deadline, expired.sig)
-      ).to.be.revertedWithCustomError(trustFund, "SignatureExpired");
+      await expect(submit(valid, { spent: MS1_AMOUNT })).to.be.revertedWithCustomError(
+        trustFund,
+        "InvalidPartySignature"
+      );
+      await expect(submit(valid, { hash: HASH_1 })).to.be.revertedWithCustomError(
+        trustFund,
+        "InvalidPartySignature"
+      );
 
-      // 4. Valid Round 1 signature -> rejected by donor -> CANNOT be replayed in Round 2!
-      const round1Sig = await signInvoice(vendor1, {
-        campaignId: id,
-        milestoneId: 0,
-        voteRound: 1,
-        requestedAmount: MS1_AMOUNT,
-        vendor: vendor1.address,
-        beneficiary: beneficiary1.address,
-        proofHash: HASH_1,
-        deadline: BigInt((await time.latest()) + 86400),
+      // 3. Expired signature
+      const expired = await signStatement(recipient1, {
+        ...base,
+        deadline: BigInt((await time.latest()) - 10),
       });
-      await trustFund
-        .connect(organizer)
-        .requestMilestoneRelease(id, 0, MS1_AMOUNT, CID, HASH_1, round1Sig.deadline, round1Sig.sig);
-      await trustFund.connect(donor1).voteMilestone(id, 0, false); // Rejects Round 1 -> moves to Round 2
+      await expect(submit(expired)).to.be.revertedWithCustomError(trustFund, "SignatureExpired");
 
-      await expect(
-        trustFund
-          .connect(organizer)
-          .requestMilestoneRelease(id, 0, MS1_AMOUNT, CID, HASH_1, round1Sig.deadline, round1Sig.sig)
-      ).to.be.revertedWithCustomError(trustFund, "InvalidPartySignature");
-
-      // 5. Valid Round 2 signature -> disburse -> Beneficiary signs delivery & stranger relays it!
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 2);
-      await trustFund.connect(donor1).voteMilestone(id, 0, true);
-      await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
-
-      await expect(
-        confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, MS1_AMOUNT, HASH_2, stranger)
-      ).to.emit(trustFund, "ReceiptConfirmed");
+      // 4. Any relayer can submit the genuine one
+      await expect(submit(valid)).to.emit(trustFund, "StatementSubmitted");
+      const ms = await trustFund.getCampaignMilestones(id);
+      expect(ms[0].spentAmount).to.equal(ethers.parseEther("0.35"));
+      expect(await trustFund.verifyMilestoneProofHash(id, 0, HASH_2, true)).to.equal(true);
+      expect(await trustFund.verifyMilestoneProofHash(id, 0, HASH_1, true)).to.equal(false);
     });
 
-    it("N4 (Delivery-Overdue Exit): Overdue -> Disputed (blocks M2) -> after grace period Unconfirmed + Campaign Failed + Donor Refund", async function () {
-      const id = await createCampaign(true, true);
-      await trustFund.connect(donor1).donate(id, "D1", { value: ethers.parseEther("0.6") });
-      await trustFund.connect(donor2).donate(id, "D2", { value: ethers.parseEther("0.4") });
+    it("N4 (Overdue Exit): no statement -> Disputed (blocks M2) -> after grace Unconfirmed + Campaign Failed + Donor Refund", async function () {
+      const id = await fundAndPayFirstMilestone();
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
-      await trustFund.connect(donor1).voteMilestone(id, 0, true);
-      await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
+      await time.increase(STATEMENT_WINDOW + 10);
+      await trustFund.connect(donor1).flagOverdueStatement(id, 0);
+      expect(await statusOf(id, 0)).to.equal(5); // Disputed
+      expect(await registry.isActiveRecipient(recipient1.address)).to.equal(false);
 
-      // Delivery overdue -> flagOverdueDelivery transitions M1 to Disputed (5) and suspends vendor1
-      await time.increase(DELIVERY_WINDOW + 10);
-      await trustFund.connect(donor1).flagOverdueDelivery(id, 0);
-
-      let ms = await trustFund.getCampaignMilestones(id);
-      expect(ms[0].status).to.equal(5); // Disputed
-      expect(await registry.isActiveVendor(vendor1.address)).to.equal(false);
-
-      // Organizer CANNOT request M2 while M1 is Disputed!
-      await expect(
-        requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1)
-      ).to.be.revertedWithCustomError(trustFund, "PreviousMilestoneNotDisbursed");
-
-      // Before grace period elapses -> finalizeOverdueMilestone reverts
+      await expect(requestRelease(id, 1, MS2_AMOUNT)).to.be.revertedWithCustomError(
+        trustFund,
+        "PreviousMilestoneNotSettled"
+      );
       await expect(
         trustFund.connect(stranger).finalizeOverdueMilestone(id, 0)
-      ).to.be.revertedWithCustomError(trustFund, "DeliveryGracePeriodNotElapsed");
+      ).to.be.revertedWithCustomError(trustFund, "GracePeriodNotElapsed");
 
       // After grace period -> ANYONE can finalize -> M1 = Unconfirmed (6), Campaign = Failed (4)!
-      await time.increase(DELIVERY_GRACE + 10);
+      await time.increase(STATEMENT_GRACE + 10);
       await expect(trustFund.connect(stranger).finalizeOverdueMilestone(id, 0))
         .to.emit(trustFund, "MilestoneUnconfirmed")
         .and.to.emit(trustFund, "CampaignFailed");
-
-      ms = await trustFund.getCampaignMilestones(id);
-      expect(ms[0].status).to.equal(6); // Unconfirmed
+      expect(await statusOf(id, 0)).to.equal(6); // Unconfirmed
       expect((await trustFund.getCampaign(id)).status).to.equal(4); // Failed
 
       // Remaining 0.60 ETH in escrow is immediately refundable proportionally (0.36 & 0.24 ETH)!
@@ -855,12 +722,23 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       expect(await ethers.provider.getBalance(await trustFund.getAddress())).to.equal(0n);
     });
 
+    it("N4b: a late statement is still accepted during the grace period", async function () {
+      const id = await fundAndPayFirstMilestone();
+      await time.increase(STATEMENT_WINDOW + 10);
+      await trustFund.connect(donor1).flagOverdueStatement(id, 0);
+      await settle(id, 0, recipient1, MS1_AMOUNT);
+      expect(await statusOf(id, 0)).to.equal(4);
+      // ...but the recipient stays suspended until KYC re-approves it
+      expect(await registry.isActiveRecipient(recipient1.address)).to.equal(false);
+      await expect(requestRelease(id, 1, MS2_AMOUNT)).to.emit(trustFund, "MilestoneRequested");
+    });
+
     it("N8 (Flag Bond, Cooldown & Flag-on-Disbursed): Enforces bond/cooldown, suspends confirmation, and handles dismiss vs uphold", async function () {
       const id = await createCampaign(true, true);
       await trustFund.connect(donor1).donate(id, "D1", { value: ethers.parseEther("0.6") });
       await trustFund.connect(donor2).donate(id, "D2", { value: ethers.parseEther("0.4") });
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
 
       // 1. Flag without exact FLAG_BOND reverts
       await expect(
@@ -887,31 +765,31 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await time.increase(FLAG_COOLDOWN + 10);
       await trustFund
         .connect(donor1)
-        .flagMilestone(id, 0, "Vendor delivered damaged goods", { value: FLAG_BOND });
+        .flagMilestone(id, 0, "Money spent outside the approved budget", { value: FLAG_BOND });
 
       let ms = await trustFund.getCampaignMilestones(id);
       expect(ms[0].status).to.equal(5); // Disputed
 
-      // confirmReceipt is paused while flagged!
+      // Filing a statement is paused while flagged!
       await expect(
-        confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, MS1_AMOUNT, HASH_2)
+        fileStatement(id, 0, recipient1, MS1_AMOUNT)
       ).to.be.revertedWithCustomError(trustFund, "MilestoneUnderDispute");
 
       // M2 request is also blocked while M1 is Disputed!
       await expect(
-        requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1)
-      ).to.be.revertedWithCustomError(trustFund, "PreviousMilestoneNotDisbursed");
+        requestRelease(id, 1, MS2_AMOUNT)
+      ).to.be.revertedWithCustomError(trustFund, "PreviousMilestoneNotSettled");
 
-      // Uphold post-disbursement flag -> M1 becomes Unconfirmed (6), vendor suspended, Campaign Failed, bond refunded!
+      // Uphold post-disbursement flag -> M1 becomes Unconfirmed (6), recipient suspended, Campaign Failed, bond refunded!
       await expect(() =>
         trustFund
           .connect(invoiceVerifier)
-          .resolveFlag(id, 0, false, "Confirmed defective goods")
+          .resolveFlag(id, 0, false, "Confirmed misuse of funds")
       ).to.changeEtherBalance(donor1, FLAG_BOND);
 
       ms = await trustFund.getCampaignMilestones(id);
       expect(ms[0].status).to.equal(6); // Unconfirmed
-      expect(await registry.isActiveVendor(vendor1.address)).to.equal(false);
+      expect(await registry.isActiveRecipient(recipient1.address)).to.equal(false);
       expect((await trustFund.getCampaign(id)).status).to.equal(4); // Failed
 
       // Remaining 0.60 ETH refunded proportionally to donors!
@@ -923,7 +801,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     it("N1 (Role Split + Multisig Timelock): Enforces separated Entity/Invoice/Pauser roles and 2-of-3 Timelock admin governance", async function () {
       const id = await createCampaign(true, true);
       await trustFund.connect(donor1).donate(id, "D1", { value: GOAL });
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
 
       // 1. Entity Verifier CANNOT endorse invoices or pause; Invoice Verifier CANNOT register entities or pause
       await expect(
@@ -938,15 +816,8 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await expect(
         registry
           .connect(invoiceVerifier)
-          .registerEntity(stranger.address, "Rogue", "Other", 0, CID, HASH_1)
+          .registerEntity(stranger.address, "Rogue", "Other", CID, HASH_1)
       ).to.be.reverted;
-
-      // 2. Even if the Vendor's Entity Attestor (#9) is ALSO granted INVOICE_VERIFIER_ROLE,
-      //    they CANNOT endorse a milestone invoice for a Vendor they attested!
-      await registry.connect(entityVerifier1).addInvoiceVerifier(entityVerifier2.address);
-      await expect(
-        trustFund.connect(entityVerifier2).verifierEndorseMilestone(id, 0)
-      ).to.be.revertedWithCustomError(trustFund, "SameAttestorNotAllowed");
 
       // 3. Dedicated Pauser can pause/unpause, and resolveFlag respects whenNotPaused
       await trustFund.connect(donor1).flagMilestone(id, 0, "Check pause", { value: FLAG_BOND });
@@ -1023,22 +894,23 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await trustFund.connect(donor2).donate(id, "Post-goal whale", { value: ethers.parseEther("3.0") });
 
       // M1 Round 1: whale blocked
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await expect(
         trustFund.connect(donor2).voteMilestone(id, 0, true)
       ).to.be.revertedWithCustomError(trustFund, "NotEligibleAtSnapshot");
 
       // Donor 1 rejects M1 Round 1 -> Round 2 opened -> whale STILL blocked!
       await trustFund.connect(donor1).voteMilestone(id, 0, false);
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 2);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await expect(
         trustFund.connect(donor2).voteMilestone(id, 0, true)
       ).to.be.revertedWithCustomError(trustFund, "NotEligibleAtSnapshot");
 
-      // Donor 1 approves M1 -> disbursed -> M2 opened -> whale STILL blocked on M2!
+      // Donor 1 approves M1 -> disbursed -> settled -> M2 opened -> whale STILL blocked on M2!
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
-      await requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1);
+      await settle(id, 0, recipient1, MS1_AMOUNT);
+      await requestRelease(id, 1, MS2_AMOUNT);
       await expect(
         trustFund.connect(donor2).voteMilestone(id, 1, true)
       ).to.be.revertedWithCustomError(trustFund, "NotEligibleAtSnapshot");
@@ -1050,7 +922,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await trustFund.connect(stranger).donate(id2, "Small 10%", { value: ethers.parseEther("0.10") });
       await trustFund.connect(pauser).donate(id2, "Small 10%", { value: ethers.parseEther("0.10") });
 
-      await requestRelease(id2, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id2, 0, MS1_AMOUNT);
       expect(await trustFund.getSnapshotWeight(id2, 0, donor1.address)).to.equal(
         ethers.parseEther("0.35")
       );
@@ -1076,17 +948,17 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await trustFund.connect(donor2).donate(id, "D2", { value: third });
       await trustFund.connect(stranger).donate(id, "D3", { value: third });
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
       await trustFund.connect(donor2).voteMilestone(id, 0, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
-      await confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, MS1_AMOUNT, HASH_2);
+      await settle(id, 0, recipient1, MS1_AMOUNT);
 
-      await requestRelease(id, 1, MS2_AMOUNT, vendor2, beneficiary2.address, HASH_2, 1);
+      await requestRelease(id, 1, MS2_AMOUNT);
       await trustFund.connect(donor1).voteMilestone(id, 1, true);
       await trustFund.connect(donor2).voteMilestone(id, 1, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 1);
-      await confirmMilestoneDelivery(id, 1, vendor2.address, beneficiary2, MS2_AMOUNT, HASH_2);
+      await settle(id, 1, recipient2, MS2_AMOUNT);
 
       await trustFund.connect(donor1).claimRefund(id);
       await trustFund.connect(donor2).claimRefund(id);
@@ -1154,8 +1026,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
               title: "M1",
               description: "D1",
               amount: GOAL,
-              vendor: vendor1.address,
-              beneficiary: beneficiary1.address,
+              recipient: recipient1.address,
             },
           ]
         )
@@ -1171,7 +1042,7 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       expect(meta.goalReachedDonationId).to.equal(10n);
       expect(meta.goalReachedRaised).to.equal(ethers.parseEther("1.0"));
 
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, MS1_AMOUNT);
       // Binary search must return exactly 1.0 ETH (at donation #10), NOT 1.2 ETH (at donation #12)!
       expect(await trustFund.getSnapshotWeight(id, 0, donor1.address)).to.equal(
         ethers.parseEther("1.0")
@@ -1195,12 +1066,12 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       expect(donorsPage[0]).to.equal(donor1.address);
       expect(amountsPage[0]).to.equal(ethers.parseEther("1.2"));
 
-      const [entPage, totalEnt] = await registry.getEntitiesPaginated(0, 2);
-      expect(totalEnt).to.equal(4n);
-      expect(entPage.length).to.equal(2);
+      const [entPage, totalEnt] = await registry.getEntitiesPaginated(0, 1);
+      expect(totalEnt).to.equal(2n);
+      expect(entPage.length).to.equal(1);
     });
 
-    it("§2.3 (Stablecoin USDC): Full ERC-20 USDC campaign escrow, EIP-712 payout, and proportional surplus refund", async function () {
+    it("§2.3 (Stablecoin USDC): Full ERC-20 USDC campaign escrow, direct recipient payout, and proportional surplus refund", async function () {
       const usdcAddr = await usdc.getAddress();
       const MS1_USDC = 800n * 1_000_000n;  // 800 USDC
       const MS2_USDC = 1200n * 1_000_000n; // 1,200 USDC
@@ -1228,21 +1099,21 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
       await trustFund.connect(donor2).donateToken(id, 1000n * 1_000_000n, "USDC D2");
       expect(await usdc.balanceOf(await trustFund.getAddress())).to.equal(2500n * 1_000_000n);
 
-      // M1 requests 750 USDC (saves 50 USDC under 800 USDC budget) -> Vendor 1 receives 750 USDC
+      // M1 requests 750 USDC (saves 50 USDC under 800 USDC budget) -> Recipient 1 receives 750 USDC
       const m1Actual = 750n * 1_000_000n;
-      await requestRelease(id, 0, m1Actual, vendor1, beneficiary1.address, HASH_1, 1);
+      await requestRelease(id, 0, m1Actual);
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
-      expect(await usdc.balanceOf(vendor1.address)).to.equal(m1Actual);
-      await confirmMilestoneDelivery(id, 0, vendor1.address, beneficiary1, m1Actual, HASH_2);
+      expect(await usdc.balanceOf(recipient1.address)).to.equal(m1Actual);
+      await settle(id, 0, recipient1, m1Actual);
 
-      // M2 requests 1,200 USDC -> Vendor 2 receives 1,200 USDC -> Campaign Completed
-      await requestRelease(id, 1, MS2_USDC, vendor2, beneficiary2.address, HASH_2, 1);
+      // M2 requests 1,200 USDC -> Recipient 2 receives 1,200 USDC -> Campaign Completed
+      await requestRelease(id, 1, MS2_USDC);
       await trustFund.connect(donor1).voteMilestone(id, 1, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 1);
-      expect(await usdc.balanceOf(vendor2.address)).to.equal(MS2_USDC);
+      expect(await usdc.balanceOf(recipient2.address)).to.equal(MS2_USDC);
       await expect(
-        confirmMilestoneDelivery(id, 1, vendor2.address, beneficiary2, MS2_USDC, HASH_2)
+        settle(id, 1, recipient2, MS2_USDC)
       ).to.emit(trustFund, "CampaignCompleted");
 
       // Total surplus+savings = 2,500 - 1,950 = 550 USDC -> Donor 1 gets 330 USDC (60%), Donor 2 gets 220 USDC (40%)
@@ -1254,224 +1125,238 @@ describe("TrustFund v3.3 — Modular P0 + P1 + P2 + P3 Hardened Suite", function
     });
   });
 
-  describe("7. P3 Hardening: ERC-1155 Closed-Loop Aid Vouchers (Last-Mile) & Gasless Beneficiary Meta-Tx", function () {
-    it("Last-Mile ERC-1155: Enforces soulbound non-transferability, whitelisted-vendor-only redemption, gasless 0-ETH EIP-712 redemption, and expiry reclaim", async function () {
-      const usdcAddr = await usdc.getAddress();
-      const voucherAddr = await vouchers.getAddress();
-      const unitValue = 50n * 1_000_000n; // 50 USDC
-      const maxSupply = 10n;
-      const totalFund = unitValue * maxSupply; // 500 USDC
-
-      await usdc.mint(organizer.address, totalFund);
-      await usdc.connect(organizer).approve(voucherAddr, totalFund);
-
-      await expect(
-        vouchers
-          .connect(organizer)
-          .createProgram(
-            1,
-            usdcAddr,
-            unitValue,
-            maxSupply,
-            30 * 24 * 60 * 60,
-            "Emergency Food Vouchers",
-            "Disaster Relief",
-            CID
-          )
-      ).to.emit(vouchers, "VoucherProgramCreated");
-
-      // Create a literally 0.0000 ETH household wallet (no gas!)
-      const zeroEthHousehold = ethers.Wallet.createRandom();
-      expect(await ethers.provider.getBalance(zeroEthHousehold.address)).to.equal(0n);
-
-      await vouchers
-        .connect(organizer)
-        .issueVouchers(1, [beneficiary1.address, zeroEthHousehold.address], [2n, 2n]);
-      expect(await vouchers.balanceOf(zeroEthHousehold.address, 1)).to.equal(2n);
-
-      // 1. Soulbound check: beneficiary1 CANNOT transfer/resell vouchers to stranger!
-      await expect(
-        vouchers
-          .connect(beneficiary1)
-          .safeTransferFrom(beneficiary1.address, stranger.address, 1, 1, "0x")
-      ).to.be.revertedWithCustomError(vouchers, "NonTransferableVoucher");
-
-      // 2. Non-whitelisted merchant CANNOT redeem voucher!
-      await expect(
-        vouchers
-          .connect(beneficiary1)
-          .redeemVoucher(1, stranger.address, 1, CID, HASH_1)
-      ).to.be.revertedWithCustomError(vouchers, "VendorNotWhitelisted");
-
-      // 3. Gasless 0-ETH household redeems 1 voucher at whitelisted Vendor 1 via EIP-712 signature!
-      const net = await ethers.provider.getNetwork();
-      const vDomain = {
-        name: "AidVoucher1155",
-        version: "1",
-        chainId: Number(net.chainId),
-        verifyingContract: voucherAddr,
-      };
-      const VOUCHER_TYPES = {
-        VoucherRedemption: [
-          { name: "programId", type: "uint256" },
-          { name: "beneficiary", type: "address" },
-          { name: "vendor", type: "address" },
-          { name: "quantity", type: "uint256" },
-          { name: "receiptHash", type: "bytes32" },
-          { name: "nonce", type: "uint256" },
-          { name: "deadline", type: "uint256" },
-        ],
-      };
-      const deadline = BigInt((await time.latest()) + 3600);
-      const householdSig = await zeroEthHousehold.signTypedData(vDomain, VOUCHER_TYPES, {
-        programId: 1n,
-        beneficiary: zeroEthHousehold.address,
-        vendor: vendor1.address,
-        quantity: 1n,
-        receiptHash: HASH_1,
-        nonce: 0n,
-        deadline,
-      });
-
-      // Vendor 1 submits tx & pays gas; household pays 0 gas; Vendor 1 atomically receives 50 USDC!
-      await expect(
-        vouchers
-          .connect(vendor1)
-          .redeemVoucherWithSignature(
-            1,
-            zeroEthHousehold.address,
-            vendor1.address,
-            1,
-            CID,
-            HASH_1,
-            deadline,
-            householdSig
-          )
-      ).to.emit(vouchers, "VoucherRedeemed");
-
-      expect(await vouchers.balanceOf(zeroEthHousehold.address, 1)).to.equal(1n);
-      expect(await usdc.balanceOf(vendor1.address)).to.equal(unitValue);
-      expect(await ethers.provider.getBalance(zeroEthHousehold.address)).to.equal(0n);
-
-      // Replay of same signature blocked by nonce increment!
-      await expect(
-        vouchers
-          .connect(vendor1)
-          .redeemVoucherWithSignature(
-            1,
-            zeroEthHousehold.address,
-            vendor1.address,
-            1,
-            CID,
-            HASH_1,
-            deadline,
-            householdSig
-          )
-      ).to.be.revertedWithCustomError(vouchers, "InvalidBeneficiarySignature");
-
-      // 4. After expiry, sponsor reclaims unredeemed 450 USDC
-      await time.increase(30 * 24 * 60 * 60 + 10);
-      await vouchers.connect(organizer).reclaimExpiredEscrow(1);
-      expect(await usdc.balanceOf(organizer.address)).to.equal(9n * unitValue);
-      expect(await usdc.balanceOf(voucherAddr)).to.equal(0n);
+  describe("7. Expense Statement Settlement (advance -> spend -> settle)", function () {
+    it("Keeps the next tranche locked until the previous statement is ACCEPTED, not merely filed", async function () {
+      const id = await fundAndPayFirstMilestone();
+      const lockedM2 = () =>
+        expect(requestRelease(id, 1, MS2_AMOUNT)).to.be.revertedWithCustomError(
+          trustFund,
+          "PreviousMilestoneNotSettled"
+        );
+      await lockedM2(); // paid, nothing reported
+      await fileStatement(id, 0, recipient1, MS1_AMOUNT);
+      await lockedM2(); // reported, not reviewed
+      await trustFund.connect(invoiceVerifier).reviewStatement(id, 0, true, "OK");
+      await expect(requestRelease(id, 1, MS2_AMOUNT)).to.emit(trustFund, "MilestoneRequested");
     });
 
-    it("Gasless Beneficiary Meta-Tx: 0-ETH Beneficiary completes BOTH consent (acceptMilestoneAssignmentBySig) AND delivery (confirmReceipt) via relayer", async function () {
-      const zeroEthBeneficiary = ethers.Wallet.createRandom();
-      expect(await ethers.provider.getBalance(zeroEthBeneficiary.address)).to.equal(0n);
+    it("Rejects a reported total that is zero or above the payout, and records partial spending", async function () {
+      const id = await fundAndPayFirstMilestone();
+      for (const spentAmount of [0n, MS1_AMOUNT + 1n]) {
+        await expect(
+          fileStatement(id, 0, recipient1, MS1_AMOUNT, { spentAmount })
+        ).to.be.revertedWithCustomError(trustFund, "SpentAmountInvalid");
+      }
+      const spentAmount = ethers.parseEther("0.38");
+      await fileStatement(id, 0, recipient1, MS1_AMOUNT, { spentAmount });
+      const m = (await trustFund.getCampaignMilestones(id))[0];
+      expect(m.disbursedAmount - m.spentAmount).to.equal(ethers.parseEther("0.02"));
+    });
 
+    it("Lets the verifier return a statement with a reason; the old signature cannot be replayed", async function () {
+      const id = await fundAndPayFirstMilestone();
+      const old = await signStatement(recipient1, {
+        campaignId: id,
+        milestoneId: 0,
+        recipient: recipient1.address,
+        disbursedAmount: MS1_AMOUNT,
+        deadline: BigInt((await time.latest()) + 90 * 86400),
+      });
+      const submitOld = () =>
+        trustFund
+          .connect(stranger)
+          .submitStatement(id, 0, old.spentAmount, CID, old.statementHash, old.deadline, old.sig);
+      await submitOld();
+
+      await expect(
+        trustFund.connect(donor1).reviewStatement(id, 0, true, "I am not a verifier")
+      ).to.be.revertedWithCustomError(trustFund, "Unauthorized");
+      await expect(
+        trustFund.connect(invoiceVerifier).reviewStatement(id, 0, false, "")
+      ).to.be.revertedWithCustomError(trustFund, "EmptyInput");
+
+      // Return on the last day: the recipient still gets a full review window to correct it
+      await time.increase(STATEMENT_WINDOW - 3600);
+      await trustFund.connect(invoiceVerifier).reviewStatement(id, 0, false, "Invoice 2 is missing");
+      let m = (await trustFund.getCampaignMilestones(id))[0];
+      expect(m.status).to.equal(3); // back to Disbursed
+      expect(m.reviewNote).to.equal("Invoice 2 is missing");
+      expect(m.statementDeadline).to.equal(BigInt((await time.latest()) + REVIEW_WINDOW));
+
+      await expect(submitOld()).to.be.revertedWithCustomError(trustFund, "InvalidPartySignature");
+      await fileStatement(id, 0, recipient1, MS1_AMOUNT, { statementRound: 2 });
+      await trustFund.connect(invoiceVerifier).reviewStatement(id, 0, true, "Corrected");
+      m = (await trustFund.getCampaignMilestones(id))[0];
+      expect(m.status).to.equal(4);
+    });
+
+    it("Lets donors flag a filed statement; dismissed resumes review, upheld fails the campaign", async function () {
+      const id = await fundAndPayFirstMilestone();
+      await fileStatement(id, 0, recipient1, MS1_AMOUNT);
+      await trustFund
+        .connect(donor2)
+        .flagMilestone(id, 0, "Invoice number does not exist", { value: FLAG_BOND });
+      expect(await statusOf(id, 0)).to.equal(5); // Disputed
+
+      // Neither the verifier's normal review nor the timeout can bypass an open flag
+      await expect(
+        trustFund.connect(invoiceVerifier).reviewStatement(id, 0, true, "OK")
+      ).to.be.revertedWithCustomError(trustFund, "InvalidMilestoneStatus");
+      await time.increase(REVIEW_WINDOW + 10);
+      await expect(trustFund.finalizeStatement(id, 0)).to.be.revertedWithCustomError(
+        trustFund,
+        "InvalidMilestoneStatus"
+      );
+
+      await trustFund.connect(invoiceVerifier).resolveFlag(id, 0, true, "Found on the tax portal");
+      expect(await statusOf(id, 0)).to.equal(7); // back under review
+
+      await time.increase(FLAG_COOLDOWN + 10);
+      await trustFund
+        .connect(donor2)
+        .flagMilestone(id, 0, "Supplier denies the sale", { value: FLAG_BOND });
+      await expect(
+        trustFund.connect(invoiceVerifier).resolveFlag(id, 0, false, "Supplier confirmed: forged")
+      ).to.emit(trustFund, "CampaignFailed");
+      expect(await statusOf(id, 0)).to.equal(6);
+      expect(await registry.isActiveRecipient(recipient1.address)).to.equal(false);
+      expect(await trustFund.getRefundableAmount(id, donor2.address)).to.equal(
+        ethers.parseEther("0.24")
+      );
+    });
+
+    it("An idle verifier cannot freeze a campaign: anyone settles after the review window", async function () {
+      const id = await fundAndPayFirstMilestone();
+      await fileStatement(id, 0, recipient1, MS1_AMOUNT);
+      await expect(
+        trustFund.connect(stranger).finalizeStatement(id, 0)
+      ).to.be.revertedWithCustomError(trustFund, "ReviewWindowStillOpen");
+      await time.increase(REVIEW_WINDOW + 10);
+      await expect(trustFund.connect(stranger).finalizeStatement(id, 0)).to.emit(
+        trustFund,
+        "StatementAccepted"
+      );
+      expect(await statusOf(id, 0)).to.equal(4);
+    });
+
+    it("A donor flag near the deadline cannot make an honest recipient overdue", async function () {
+      const id = await fundAndPayFirstMilestone();
+      await time.increase(STATEMENT_WINDOW - 3600);
+      await trustFund.connect(donor2).flagMilestone(id, 0, "Stalling", { value: FLAG_BOND });
+
+      // Deadline + grace pass while the recipient is not allowed to file
+      await time.increase(STATEMENT_GRACE + 7200);
+      await expect(
+        trustFund.connect(donor2).finalizeOverdueMilestone(id, 0)
+      ).to.be.revertedWithCustomError(trustFund, "MilestoneUnderDispute");
+
+      await trustFund.connect(invoiceVerifier).resolveFlag(id, 0, true, "Unfounded");
+      await expect(
+        trustFund.connect(donor2).flagOverdueStatement(id, 0)
+      ).to.be.revertedWithCustomError(trustFund, "StatementNotOverdue");
+      await settle(id, 0, recipient1, MS1_AMOUNT);
+      expect(await statusOf(id, 0)).to.equal(4);
+    });
+
+    it("A statement under review keeps the campaign alive past its execution deadline", async function () {
+      const id = await createCampaign(true, true, 30 * 24 * 60 * 60);
+      await trustFund.connect(donor1).donate(id, "D1", { value: GOAL });
+      for (const [m, who, amt] of [
+        [0, recipient1, MS1_AMOUNT],
+        [1, recipient2, MS2_AMOUNT],
+      ] as const) {
+        await requestRelease(id, m, amt);
+        await trustFund.connect(donor1).voteMilestone(id, m, true);
+        await trustFund.connect(organizer).releaseMilestoneFunds(id, m);
+        if (m === 0) await settle(id, m, who, amt);
+      }
+      await time.increase(STATEMENT_WINDOW - 3600);
+      await fileStatement(id, 1, recipient2, MS2_AMOUNT);
+      const c = await trustFund.getCampaign(id);
+      await time.increaseTo(c.executionDeadline + 60n);
+      expect(await trustFund.getEffectiveStatus(id)).to.equal(1); // still Active
+      await expect(trustFund.finalizeStatement(id, 1)).to.emit(trustFund, "CampaignCompleted");
+    });
+  });
+
+  describe("8. Gasless Recipient Meta-Tx", function () {
+    it("0-ETH Recipient completes BOTH consent and expense statement via relayer", async function () {
+      const zeroEthRecipient = ethers.Wallet.createRandom();
+      const usdcAddr = await usdc.getAddress();
+      const budget = 500n * 1_000_000n;
       await registry
         .connect(entityVerifier1)
         .registerEntity(
-          zeroEthBeneficiary.address,
+          zeroEthRecipient.address,
           "Remote Highland Village Committee",
           "Disaster Relief",
-          1,
           CID,
           HASH_1
         );
-
       await trustFund.connect(organizer).createCampaign(
         "Vietnam Hope Foundation",
-        "Gasless Rural Aid Delivery",
-        "Beneficiary signs off-chain with 0 ETH; relayer submits transactions.",
+        "Gasless Rural Aid",
+        "Recipient signs off-chain with 0 ETH; a relayer submits the transactions.",
         "Disaster Relief",
         CID,
-        ethers.ZeroAddress,
-        MS1_AMOUNT,
+        usdcAddr,
+        budget,
         DURATION,
         EXEC_DURATION,
         [
           {
             title: "Solar Lanterns",
-            description: "Delivered to remote village",
-            amount: MS1_AMOUNT,
-            vendor: vendor1.address,
-            beneficiary: zeroEthBeneficiary.address,
+            description: "Bought and handed out by the village committee",
+            amount: budget,
+            recipient: zeroEthRecipient.address,
           },
         ]
       );
       const id = Number(await trustFund.campaignCount());
 
-      // 1. 0-ETH Beneficiary signs MilestoneConsent EIP-712 off-chain -> stranger relays it!
-      const CONSENT_TYPES = {
-        MilestoneConsent: [
-          { name: "campaignId", type: "uint256" },
-          { name: "milestoneId", type: "uint256" },
-          { name: "beneficiary", type: "address" },
-          { name: "deadline", type: "uint256" },
-        ],
-      };
       const deadline = BigInt((await time.latest()) + 3600);
-      const consentSig = await zeroEthBeneficiary.signTypedData(
+      const consentSig = await zeroEthRecipient.signTypedData(
         await eip712Domain(),
-        CONSENT_TYPES,
         {
-          campaignId: BigInt(id),
-          milestoneId: 0n,
-          beneficiary: zeroEthBeneficiary.address,
-          deadline,
-        }
+          MilestoneConsent: [
+            { name: "campaignId", type: "uint256" },
+            { name: "milestoneId", type: "uint256" },
+            { name: "recipient", type: "address" },
+            { name: "deadline", type: "uint256" },
+          ],
+        },
+        { campaignId: BigInt(id), milestoneId: 0n, recipient: zeroEthRecipient.address, deadline }
       );
-
       await expect(
-        trustFund
-          .connect(stranger)
-          .acceptMilestoneAssignmentBySig(id, 0, deadline, consentSig)
+        trustFund.connect(stranger).acceptMilestoneAssignmentBySig(id, 0, deadline, consentSig)
       ).to.emit(trustFund, "MilestoneAssignmentAccepted");
 
-      // Approve, donate, request, vote, disburse
       await trustFund.connect(invoiceVerifier).approveCampaign(id, CID, DD_HASH);
-      await trustFund.connect(donor1).donate(id, "D1", { value: MS1_AMOUNT });
-      await requestRelease(id, 0, MS1_AMOUNT, vendor1, zeroEthBeneficiary.address, HASH_1, 1);
+      await usdc.mint(donor1.address, budget);
+      await usdc.connect(donor1).approve(await trustFund.getAddress(), budget);
+      await trustFund.connect(donor1).donateToken(id, budget, "D1");
+      await requestRelease(id, 0, budget);
       await trustFund.connect(donor1).voteMilestone(id, 0, true);
       await trustFund.connect(organizer).releaseMilestoneFunds(id, 0);
+      expect(await usdc.balanceOf(zeroEthRecipient.address)).to.equal(budget);
 
-      // 2. 0-ETH Beneficiary signs DeliveryConfirmation EIP-712 off-chain -> stranger relays it!
-      const delSig = await zeroEthBeneficiary.signTypedData(
-        await eip712Domain(),
-        DELIVERY_TYPES,
-        {
-          campaignId: BigInt(id),
-          milestoneId: 0n,
-          vendor: vendor1.address,
-          beneficiary: zeroEthBeneficiary.address,
-          disbursedAmount: MS1_AMOUNT,
-          deliveryProofHash: HASH_2,
-          deadline,
-        }
-      );
-
+      const s = await signStatement(zeroEthRecipient, {
+        campaignId: id,
+        milestoneId: 0,
+        recipient: zeroEthRecipient.address,
+        disbursedAmount: budget,
+      });
       await expect(
         trustFund
           .connect(stranger)
-          .confirmReceipt(id, 0, CID, HASH_2, deadline, delSig)
-      )
-        .to.emit(trustFund, "ReceiptConfirmed")
-        .and.to.emit(trustFund, "CampaignCompleted");
+          .submitStatement(id, 0, s.spentAmount, CID, s.statementHash, s.deadline, s.sig)
+      ).to.emit(trustFund, "StatementSubmitted");
+      await expect(
+        trustFund.connect(invoiceVerifier).reviewStatement(id, 0, true, "OK")
+      ).to.emit(trustFund, "CampaignCompleted");
 
-      // Confirm Beneficiary STILL has 0 ETH spent on gas!
-      expect(await ethers.provider.getBalance(zeroEthBeneficiary.address)).to.equal(0n);
+      // The recipient never needed ETH for gas
+      expect(await ethers.provider.getBalance(zeroEthRecipient.address)).to.equal(0n);
     });
   });
 });

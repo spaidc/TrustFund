@@ -1,3 +1,6 @@
+# Draft schema for The Graph. The app does not use it: events come from the indexer in
+# server/proof-server.mjs. The mapping file (src/mapping.ts) has not been written yet.
+
 type Campaign @entity {
   id: ID!
   organizer: Bytes!
@@ -19,13 +22,30 @@ type Milestone @entity {
   id: ID!
   campaign: Campaign!
   milestoneIndex: BigInt!
+  recipient: Bytes
   requestedAmount: BigInt!
   disbursedAmount: BigInt!
-  vendor: Bytes
-  beneficiary: Bytes
+  spentAmount: BigInt!
   status: String!
-  requestProofCID: String
-  deliveryProofCID: String
+  estimateCID: String
+  estimateHash: Bytes
+  statementDeadline: BigInt
+  statements: [Statement!]! @derivedFrom(field: "milestone")
+}
+
+type Statement @entity {
+  id: ID!
+  milestone: Milestone!
+  round: BigInt!
+  recipient: Bytes!
+  spentAmount: BigInt!
+  statementCID: String!
+  statementHash: Bytes!
+  status: String!
+  reviewedBy: Bytes
+  reviewNote: String
+  filedAt: BigInt!
+  txHash: Bytes!
 }
 
 type Donation @entity(immutable: true) {
@@ -34,33 +54,6 @@ type Donation @entity(immutable: true) {
   donor: Bytes!
   amount: BigInt!
   message: String!
-  timestamp: BigInt!
-  txHash: Bytes!
-}
-
-type VoucherProgram @entity {
-  id: ID!
-  campaignId: BigInt!
-  sponsor: Bytes!
-  token: Bytes!
-  unitValue: BigInt!
-  maxSupply: BigInt!
-  redeemedCount: BigInt!
-  expiry: BigInt!
-  title: String!
-  redemptions: [VoucherRedemption!]! @derivedFrom(field: "program")
-}
-
-type VoucherRedemption @entity(immutable: true) {
-  id: ID!
-  program: VoucherProgram!
-  beneficiary: Bytes!
-  vendor: Bytes!
-  quantity: BigInt!
-  payoutAmount: BigInt!
-  receiptCID: String!
-  receiptHash: Bytes!
-  gaslessRelay: Boolean!
   timestamp: BigInt!
   txHash: Bytes!
 }

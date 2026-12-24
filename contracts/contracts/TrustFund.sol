@@ -6,16 +6,17 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {TrustFundLib, IRecipientRegistryLib} from "./TrustFundLib.sol";
 
 /**
- * @title TrustFund (v3.2 — P0 + P1 + P2 Hardened)
- * @notice End-to-end transparent charity tracking protocol with:
- *         - Dual-asset escrow: Native ETH (address(0)) OR whitelisted ERC-20 Stablecoin (USDC)
- *         - Separated least-privilege roles & GovernanceMultisigTimelock admin
- *         - EIP-712 Vendor (InvoiceClaim) & Beneficiary (DeliveryConfirmation) signatures
- *         - Fixed goal-reached governance snapshot + 35% single-voter anti-whale cap (N7)
- *         - Mandatory >=20% donor quorum + capped +20% verifier endorsement (N2)
- *         - Strict planned budget caps + 90-day refund window + dust sweep (N3, N6)
- *         - Delivery-overdue Disputed -> Unconfirmed exit & anti-griefing flag bond (N4, N8)
- *         - O(log n) binary-search checkpoints, paginated views & string length caps (N9)
+ * @title TrustFund (v4 — direct donor-to-recipient flow)
+ * @notice Transparent charity tracking modelled on "advance -> spend -> settle with invoices":
+ *         1. Donors fund a per-campaign escrow (native ETH or whitelisted ERC-20 stablecoin).
+ *         2. The organizer requests a tranche with an itemized budget estimate; donors vote.
+ *         3. The escrow pays the KYC-verified Recipient directly. The organizer never holds funds.
+ *         4. The Recipient files an EIP-712 signed expense statement (invoices, hashed on-chain).
+ *         5. An independent verifier accepts or returns it; donors can flag it while under review.
+ *         6. The next tranche stays locked until the previous statement has been accepted.
+ *
+ *         Suppliers are not on-chain actors: they appear as seller name, tax ID and invoice number
+ *         on each line of the expense statement.
  */
 contract TrustFund is ReentrancyGuard, Pausable {
     // =========================================================================
@@ -36,8 +37,9 @@ contract TrustFund is ReentrancyGuard, Pausable {
     uint256 internal constant CANCEL_QUORUM_BPS = 6600;
 
     uint256 public constant VOTE_WINDOW = 7 days;
-    uint256 public constant DELIVERY_WINDOW = 30 days;
-    uint256 public constant DELIVERY_GRACE_PERIOD = 7 days;
+    uint256 public constant STATEMENT_WINDOW = 30 days;
+    uint256 public constant STATEMENT_GRACE_PERIOD = 7 days;
+    uint256 public constant REVIEW_WINDOW = 7 days;
     uint256 public constant REFUND_WINDOW = 90 days;
     uint256 public constant CANCEL_HOLDING_PERIOD = 24 hours;
     uint256 public constant FLAG_BOND = 0.01 ether;
@@ -50,7 +52,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
             "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
         );
     bytes32 private constant EIP712_NAME_HASH = keccak256("TrustFund");
-    bytes32 private constant EIP712_VERSION_HASH = keccak256("3.1");
+    bytes32 private constant EIP712_VERSION_HASH = keccak256("4.0");
 
     // =========================================================================
     // Structs
@@ -92,12 +94,10 @@ contract TrustFund is ReentrancyGuard, Pausable {
     error GoalNotYetMet();
     error InvalidMilestoneCount();
     error MilestoneSumMismatch(uint256 milestoneSum, uint256 goalAmount);
-    error VendorNotVerified(address vendor);
-    error BeneficiaryNotVerified(address beneficiary);
-    error BeneficiaryConsentPending(uint256 milestoneId);
+    error RecipientNotVerified(address recipient);
+    error RecipientConsentPending(uint256 milestoneId);
     error AlreadyAccepted();
     error SelfDealingNotAllowed();
-    error DualRoleEntityNotAllowed(address entity);
     error SameAttestorNotAllowed(address attestor);
     error InvalidCampaignStatus(
         TrustFundLib.CampaignStatus current,
@@ -108,7 +108,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
         TrustFundLib.MilestoneStatus expected
     );
     error AnotherMilestoneVoting();
-    error PreviousMilestoneNotDisbursed();
+    error PreviousMilestoneNotSettled(uint256 milestoneId);
     error MilestoneUnderDispute();
     error MilestoneAlreadyFlagged();
     error MilestoneNotFlagged();
@@ -116,7 +116,9 @@ contract TrustFund is ReentrancyGuard, Pausable {
     error FlagCooldownActive(uint256 availableAt);
     error SignatureExpired();
     error InvalidPartySignature(address expected, address recovered);
-    error DeliveryGracePeriodNotElapsed(uint256 finalizeAt);
+    error GracePeriodNotElapsed(uint256 finalizeAt);
+    error SpentAmountInvalid(uint256 spent, uint256 disbursed);
+    error ReviewWindowStillOpen(uint256 closesAt);
     error CampaignExpired();
     error CampaignNotExpired();
     error DonationBelowMinimum(uint256 minimum);
@@ -129,8 +131,8 @@ contract TrustFund is ReentrancyGuard, Pausable {
     error AlreadyVotedToCancel();
     error VotingWindowEnded();
     error VotingWindowStillOpen();
-    error DeliveryNotOverdue();
-    error DeliveryAlreadyFlagged();
+    error StatementNotOverdue();
+    error OverdueAlreadyFlagged();
     error RefundNotAvailable();
     error RefundWindowClosed(uint256 closedAt);
     error RefundWindowNotClosed(uint256 closesAt);
@@ -181,13 +183,13 @@ contract TrustFund is ReentrancyGuard, Pausable {
     event MilestoneAssignmentAccepted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed beneficiary,
+        address indexed recipient,
         uint256 timestamp
     );
     event MilestoneAssignmentDeclined(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed beneficiary,
+        address indexed recipient,
         string reason,
         uint256 timestamp
     );
@@ -296,32 +298,50 @@ contract TrustFund is ReentrancyGuard, Pausable {
     event FundsDisbursed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed vendor,
-        address beneficiary,
+        address indexed recipient,
         uint256 amount,
-        uint256 deliveryDeadline,
+        uint256 statementDeadline,
         uint256 timestamp
     );
-    event ReceiptConfirmed(
+    event StatementSubmitted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed beneficiary,
-        string deliveryProofCID,
-        bytes32 deliveryProofHash,
+        address indexed recipient,
+        uint256 statementRound,
+        uint256 spentAmount,
+        string statementCID,
+        bytes32 statementHash,
+        uint256 reviewDeadline,
         uint256 timestamp
     );
-    event DeliveryOverdueFlagged(
+    event StatementAccepted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed beneficiary,
+        address indexed acceptedBy,
+        uint256 spentAmount,
+        bool afterReviewWindow,
+        string note,
+        uint256 timestamp
+    );
+    event StatementReturned(
+        uint256 indexed campaignId,
+        uint256 indexed milestoneId,
+        address indexed verifier,
+        uint256 newDeadline,
+        string reason,
+        uint256 timestamp
+    );
+    event StatementOverdueFlagged(
+        uint256 indexed campaignId,
+        uint256 indexed milestoneId,
+        address indexed recipient,
         address flaggedBy,
         uint256 timestamp
     );
     event MilestoneUnconfirmed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
-        address indexed vendor,
-        address beneficiary,
+        address indexed recipient,
         uint256 timestamp
     );
     event RefundClaimed(
@@ -465,12 +485,12 @@ contract TrustFund is ReentrancyGuard, Pausable {
         if (milestone.status != TrustFundLib.MilestoneStatus.Voting) {
             revert InvalidMilestoneStatus(milestone.status, TrustFundLib.MilestoneStatus.Voting);
         }
-        (uint8 code, address culprit) = registry.checkEndorsement(
-            milestone.vendor,
-            milestone.beneficiary,
+        TrustFundLib.requireIndependentReviewer(
+            address(registry),
+            milestone.recipient,
             msg.sender
         );
-        TrustFundLib.revertOnPairCode(code, culprit);
+        TrustFundLib.requireActiveRecipient(address(registry), milestone.recipient);
 
         milestone.verifierEndorsed = true;
         emit MilestoneEndorsedByVerifier(
@@ -502,7 +522,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
     }
 
     // =========================================================================
-    // Campaign Creation, Beneficiary Consent & Deadline Extension
+    // Campaign Creation, Recipient Consent & Deadline Extension
     // =========================================================================
 
     function createCampaign(
@@ -545,22 +565,22 @@ contract TrustFund is ReentrancyGuard, Pausable {
             revert InvalidCampaignStatus(campaign.status, TrustFundLib.CampaignStatus.Pending);
         }
         TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
-        if (msg.sender != m.beneficiary) revert Unauthorized();
-        if (m.beneficiaryAccepted) revert AlreadyAccepted();
+        if (msg.sender != m.recipient) revert Unauthorized();
+        if (m.recipientAccepted) revert AlreadyAccepted();
 
-        m.beneficiaryAccepted = true;
+        m.recipientAccepted = true;
         emit MilestoneAssignmentAccepted(campaignId, milestoneId, msg.sender, block.timestamp);
     }
 
     /**
-     * @notice Gasless Beneficiary consent: Beneficiary with 0 ETH signs EIP-712 MilestoneConsent
+     * @notice Gasless consent: a Recipient with 0 ETH signs EIP-712 MilestoneConsent
      *         off-chain and any relayer/paymaster submits it on-chain.
      */
     function acceptMilestoneAssignmentBySig(
         uint256 campaignId,
         uint256 milestoneId,
         uint256 sigDeadline,
-        bytes calldata beneficiarySignature
+        bytes calldata recipientSignature
     ) external whenNotPaused {
         TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
         TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
@@ -569,7 +589,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
             m,
             DOMAIN_SEPARATOR(),
             sigDeadline,
-            beneficiarySignature
+            recipientSignature
         );
     }
 
@@ -583,7 +603,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
             revert InvalidCampaignStatus(campaign.status, TrustFundLib.CampaignStatus.Pending);
         }
         TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
-        if (msg.sender != m.beneficiary) revert Unauthorized();
+        if (msg.sender != m.recipient) revert Unauthorized();
         if (bytes(reason).length == 0) revert EmptyInput();
         TrustFundLib.checkLen(reason, 512);
 
@@ -771,7 +791,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
     }
 
     // =========================================================================
-    // Milestone Governance, EIP-712 Invoice/Delivery & Overdue Exit
+    // Milestone Governance, Expense Statements & Overdue Exit
     // =========================================================================
 
     function requestMilestoneRelease(
@@ -779,9 +799,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 milestoneId,
         uint256 requestedAmount,
         string calldata proofCID,
-        bytes32 proofHash,
-        uint256 sigDeadline,
-        bytes calldata vendorSignature
+        bytes32 proofHash
     ) external whenNotPaused {
         TrustFundLib.Campaign storage campaign = _requireActive(campaignId);
         _getMilestoneStorage(campaignId, milestoneId);
@@ -790,14 +808,11 @@ contract TrustFund is ReentrancyGuard, Pausable {
             _campaignMeta[campaignId],
             _milestones[campaignId],
             address(registry),
-            DOMAIN_SEPARATOR(),
             donationCount,
             milestoneId,
             requestedAmount,
             proofCID,
-            proofHash,
-            sigDeadline,
-            vendorSignature
+            proofHash
         );
     }
 
@@ -911,34 +926,60 @@ contract TrustFund is ReentrancyGuard, Pausable {
             campaign,
             milestone,
             address(registry),
-            DELIVERY_WINDOW
+            STATEMENT_WINDOW
         );
     }
 
-    function confirmReceipt(
+    function submitStatement(
         uint256 campaignId,
         uint256 milestoneId,
-        string calldata deliveryProofCID,
-        bytes32 deliveryProofHash,
+        uint256 spentAmount,
+        string calldata statementCID,
+        bytes32 statementHash,
         uint256 sigDeadline,
-        bytes calldata beneficiarySignature
+        bytes calldata recipientSignature
     ) external whenNotPaused {
-        TrustFundLib.Campaign storage campaign = _getCampaignStorage(campaignId);
-        _getMilestoneStorage(campaignId, milestoneId);
-        TrustFundLib.confirmReceipt(
-            campaign,
-            _campaignMeta[campaignId],
-            _milestones[campaignId],
+        TrustFundLib.submitStatement(
+            _getCampaignStorage(campaignId),
+            _getMilestoneStorage(campaignId, milestoneId),
             DOMAIN_SEPARATOR(),
-            milestoneId,
-            deliveryProofCID,
-            deliveryProofHash,
+            spentAmount,
+            statementCID,
+            statementHash,
             sigDeadline,
-            beneficiarySignature
+            recipientSignature
         );
     }
 
-    function flagOverdueDelivery(uint256 campaignId, uint256 milestoneId) external whenNotPaused {
+    function reviewStatement(
+        uint256 campaignId,
+        uint256 milestoneId,
+        bool accept,
+        string calldata note
+    ) external whenNotPaused {
+        _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.reviewStatement(
+            _campaigns[campaignId],
+            _campaignMeta[campaignId],
+            _milestones[campaignId],
+            address(registry),
+            milestoneId,
+            accept,
+            note
+        );
+    }
+
+    function finalizeStatement(uint256 campaignId, uint256 milestoneId) external whenNotPaused {
+        _getMilestoneStorage(campaignId, milestoneId);
+        TrustFundLib.finalizeStatement(
+            _campaigns[campaignId],
+            _campaignMeta[campaignId],
+            _milestones[campaignId],
+            milestoneId
+        );
+    }
+
+    function flagOverdueStatement(uint256 campaignId, uint256 milestoneId) external whenNotPaused {
         _getCampaignStorage(campaignId);
         if (
             !registry.isInvoiceVerifier(msg.sender) &&
@@ -951,22 +992,22 @@ contract TrustFund is ReentrancyGuard, Pausable {
         if (milestone.status != TrustFundLib.MilestoneStatus.Disbursed) {
             revert InvalidMilestoneStatus(milestone.status, TrustFundLib.MilestoneStatus.Disbursed);
         }
-        if (milestone.deliveryOverdueFlagged) revert DeliveryAlreadyFlagged();
+        if (milestone.overdueFlagged) revert OverdueAlreadyFlagged();
         if (
-            milestone.deliveryDeadline == 0 ||
-            block.timestamp <= milestone.deliveryDeadline
+            milestone.statementDeadline == 0 ||
+            block.timestamp <= milestone.statementDeadline
         ) {
-            revert DeliveryNotOverdue();
+            revert StatementNotOverdue();
         }
 
-        milestone.deliveryOverdueFlagged = true;
+        milestone.overdueFlagged = true;
         milestone.status = TrustFundLib.MilestoneStatus.Disputed;
-        registry.suspendByProtocol(milestone.vendor, "Overdue delivery");
+        registry.suspendByProtocol(milestone.recipient, "Overdue expense statement");
 
-        emit DeliveryOverdueFlagged(
+        emit StatementOverdueFlagged(
             campaignId,
             milestoneId,
-            milestone.beneficiary,
+            milestone.recipient,
             msg.sender,
             block.timestamp
         );
@@ -1280,10 +1321,10 @@ contract TrustFund is ReentrancyGuard, Pausable {
         uint256 campaignId,
         uint256 milestoneId,
         bytes32 candidateHash,
-        bool isDeliveryProof
+        bool isStatement
     ) external view returns (bool) {
         TrustFundLib.Milestone storage m = _getMilestoneStorage(campaignId, milestoneId);
-        bytes32 storedHash = isDeliveryProof ? m.deliveryProofHash : m.requestProofHash;
+        bytes32 storedHash = isStatement ? m.statementHash : m.requestProofHash;
         return storedHash != bytes32(0) && storedHash == candidateHash;
     }
 
@@ -1473,6 +1514,7 @@ contract TrustFund is ReentrancyGuard, Pausable {
             TrustFundLib.MilestoneStatus st = _milestones[campaignId][i].status;
             if (
                 st != TrustFundLib.MilestoneStatus.Disbursed &&
+                st != TrustFundLib.MilestoneStatus.Reported &&
                 st != TrustFundLib.MilestoneStatus.Confirmed &&
                 st != TrustFundLib.MilestoneStatus.Disputed &&
                 st != TrustFundLib.MilestoneStatus.Unconfirmed
@@ -1487,10 +1529,13 @@ contract TrustFund is ReentrancyGuard, Pausable {
         TrustFundLib.Campaign storage c = _campaigns[campaignId];
         for (uint256 i = 0; i < c.milestoneCount; i++) {
             TrustFundLib.Milestone storage m = _milestones[campaignId][i];
-            if (m.status == TrustFundLib.MilestoneStatus.Confirmed) continue;
+            if (
+                m.status == TrustFundLib.MilestoneStatus.Confirmed ||
+                m.status == TrustFundLib.MilestoneStatus.Reported
+            ) continue;
             if (
                 m.status == TrustFundLib.MilestoneStatus.Disbursed &&
-                block.timestamp <= m.deliveryDeadline + DELIVERY_GRACE_PERIOD
+                block.timestamp <= m.statementDeadline + STATEMENT_GRACE_PERIOD
             ) {
                 continue;
             }

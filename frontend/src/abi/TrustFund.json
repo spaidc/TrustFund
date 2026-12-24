@@ -38,28 +38,6 @@
       "type": "error"
     },
     {
-      "inputs": [
-        {
-          "internalType": "uint256",
-          "name": "milestoneId",
-          "type": "uint256"
-        }
-      ],
-      "name": "BeneficiaryConsentPending",
-      "type": "error"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "beneficiary",
-          "type": "address"
-        }
-      ],
-      "name": "BeneficiaryNotVerified",
-      "type": "error"
-    },
-    {
       "inputs": [],
       "name": "CampaignExpired",
       "type": "error"
@@ -86,27 +64,6 @@
       "type": "error"
     },
     {
-      "inputs": [],
-      "name": "DeliveryAlreadyFlagged",
-      "type": "error"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "uint256",
-          "name": "finalizeAt",
-          "type": "uint256"
-        }
-      ],
-      "name": "DeliveryGracePeriodNotElapsed",
-      "type": "error"
-    },
-    {
-      "inputs": [],
-      "name": "DeliveryNotOverdue",
-      "type": "error"
-    },
-    {
       "inputs": [
         {
           "internalType": "uint256",
@@ -115,17 +72,6 @@
         }
       ],
       "name": "DonationBelowMinimum",
-      "type": "error"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "entity",
-          "type": "address"
-        }
-      ],
-      "name": "DualRoleEntityNotAllowed",
       "type": "error"
     },
     {
@@ -167,6 +113,17 @@
     {
       "inputs": [],
       "name": "GoalNotYetMet",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "finalizeAt",
+          "type": "uint256"
+        }
+      ],
+      "name": "GracePeriodNotElapsed",
       "type": "error"
     },
     {
@@ -332,7 +289,40 @@
     },
     {
       "inputs": [],
-      "name": "PreviousMilestoneNotDisbursed",
+      "name": "OverdueAlreadyFlagged",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        }
+      ],
+      "name": "PreviousMilestoneNotSettled",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        }
+      ],
+      "name": "RecipientConsentPending",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "recipient",
+          "type": "address"
+        }
+      ],
+      "name": "RecipientNotVerified",
       "type": "error"
     },
     {
@@ -391,6 +381,17 @@
     {
       "inputs": [
         {
+          "internalType": "uint256",
+          "name": "closesAt",
+          "type": "uint256"
+        }
+      ],
+      "name": "ReviewWindowStillOpen",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
           "internalType": "address",
           "name": "attestor",
           "type": "address"
@@ -407,6 +408,27 @@
     {
       "inputs": [],
       "name": "SignatureExpired",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "spent",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "disbursed",
+          "type": "uint256"
+        }
+      ],
+      "name": "SpentAmountInvalid",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "StatementNotOverdue",
       "type": "error"
     },
     {
@@ -444,17 +466,6 @@
     {
       "inputs": [],
       "name": "Unauthorized",
-      "type": "error"
-    },
-    {
-      "inputs": [
-        {
-          "internalType": "address",
-          "name": "vendor",
-          "type": "address"
-        }
-      ],
-      "name": "VendorNotVerified",
       "type": "error"
     },
     {
@@ -720,43 +731,6 @@
         {
           "indexed": true,
           "internalType": "uint256",
-          "name": "campaignId",
-          "type": "uint256"
-        },
-        {
-          "indexed": true,
-          "internalType": "uint256",
-          "name": "milestoneId",
-          "type": "uint256"
-        },
-        {
-          "indexed": true,
-          "internalType": "address",
-          "name": "beneficiary",
-          "type": "address"
-        },
-        {
-          "indexed": false,
-          "internalType": "address",
-          "name": "flaggedBy",
-          "type": "address"
-        },
-        {
-          "indexed": false,
-          "internalType": "uint256",
-          "name": "timestamp",
-          "type": "uint256"
-        }
-      ],
-      "name": "DeliveryOverdueFlagged",
-      "type": "event"
-    },
-    {
-      "anonymous": false,
-      "inputs": [
-        {
-          "indexed": true,
-          "internalType": "uint256",
           "name": "donationId",
           "type": "uint256"
         },
@@ -831,13 +805,7 @@
         {
           "indexed": true,
           "internalType": "address",
-          "name": "vendor",
-          "type": "address"
-        },
-        {
-          "indexed": false,
-          "internalType": "address",
-          "name": "beneficiary",
+          "name": "recipient",
           "type": "address"
         },
         {
@@ -849,7 +817,7 @@
         {
           "indexed": false,
           "internalType": "uint256",
-          "name": "deliveryDeadline",
+          "name": "statementDeadline",
           "type": "uint256"
         },
         {
@@ -917,7 +885,7 @@
         {
           "indexed": true,
           "internalType": "address",
-          "name": "beneficiary",
+          "name": "recipient",
           "type": "address"
         },
         {
@@ -948,7 +916,7 @@
         {
           "indexed": true,
           "internalType": "address",
-          "name": "beneficiary",
+          "name": "recipient",
           "type": "address"
         },
         {
@@ -1206,13 +1174,7 @@
         {
           "indexed": true,
           "internalType": "address",
-          "name": "vendor",
-          "type": "address"
-        },
-        {
-          "indexed": false,
-          "internalType": "address",
-          "name": "beneficiary",
+          "name": "recipient",
           "type": "address"
         },
         {
@@ -1298,49 +1260,6 @@
         },
         {
           "indexed": true,
-          "internalType": "uint256",
-          "name": "milestoneId",
-          "type": "uint256"
-        },
-        {
-          "indexed": true,
-          "internalType": "address",
-          "name": "beneficiary",
-          "type": "address"
-        },
-        {
-          "indexed": false,
-          "internalType": "string",
-          "name": "deliveryProofCID",
-          "type": "string"
-        },
-        {
-          "indexed": false,
-          "internalType": "bytes32",
-          "name": "deliveryProofHash",
-          "type": "bytes32"
-        },
-        {
-          "indexed": false,
-          "internalType": "uint256",
-          "name": "timestamp",
-          "type": "uint256"
-        }
-      ],
-      "name": "ReceiptConfirmed",
-      "type": "event"
-    },
-    {
-      "anonymous": false,
-      "inputs": [
-        {
-          "indexed": true,
-          "internalType": "uint256",
-          "name": "campaignId",
-          "type": "uint256"
-        },
-        {
-          "indexed": true,
           "internalType": "address",
           "name": "donor",
           "type": "address"
@@ -1359,6 +1278,196 @@
         }
       ],
       "name": "RefundClaimed",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "acceptedBy",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "spentAmount",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "bool",
+          "name": "afterReviewWindow",
+          "type": "bool"
+        },
+        {
+          "indexed": false,
+          "internalType": "string",
+          "name": "note",
+          "type": "string"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        }
+      ],
+      "name": "StatementAccepted",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "recipient",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "flaggedBy",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        }
+      ],
+      "name": "StatementOverdueFlagged",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "verifier",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "newDeadline",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "string",
+          "name": "reason",
+          "type": "string"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        }
+      ],
+      "name": "StatementReturned",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "recipient",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "statementRound",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "spentAmount",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "string",
+          "name": "statementCID",
+          "type": "string"
+        },
+        {
+          "indexed": false,
+          "internalType": "bytes32",
+          "name": "statementHash",
+          "type": "bytes32"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "reviewDeadline",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        }
+      ],
+      "name": "StatementSubmitted",
       "type": "event"
     },
     {
@@ -1414,32 +1523,6 @@
     {
       "inputs": [],
       "name": "CANCEL_HOLDING_PERIOD",
-      "outputs": [
-        {
-          "internalType": "uint256",
-          "name": "",
-          "type": "uint256"
-        }
-      ],
-      "stateMutability": "view",
-      "type": "function"
-    },
-    {
-      "inputs": [],
-      "name": "DELIVERY_GRACE_PERIOD",
-      "outputs": [
-        {
-          "internalType": "uint256",
-          "name": "",
-          "type": "uint256"
-        }
-      ],
-      "stateMutability": "view",
-      "type": "function"
-    },
-    {
-      "inputs": [],
-      "name": "DELIVERY_WINDOW",
       "outputs": [
         {
           "internalType": "uint256",
@@ -1517,6 +1600,45 @@
     },
     {
       "inputs": [],
+      "name": "REVIEW_WINDOW",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "STATEMENT_GRACE_PERIOD",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "STATEMENT_WINDOW",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
       "name": "VOTE_WINDOW",
       "outputs": [
         {
@@ -1565,7 +1687,7 @@
         },
         {
           "internalType": "bytes",
-          "name": "beneficiarySignature",
+          "name": "recipientSignature",
           "type": "bytes"
         }
       ],
@@ -1670,44 +1792,6 @@
     {
       "inputs": [
         {
-          "internalType": "uint256",
-          "name": "campaignId",
-          "type": "uint256"
-        },
-        {
-          "internalType": "uint256",
-          "name": "milestoneId",
-          "type": "uint256"
-        },
-        {
-          "internalType": "string",
-          "name": "deliveryProofCID",
-          "type": "string"
-        },
-        {
-          "internalType": "bytes32",
-          "name": "deliveryProofHash",
-          "type": "bytes32"
-        },
-        {
-          "internalType": "uint256",
-          "name": "sigDeadline",
-          "type": "uint256"
-        },
-        {
-          "internalType": "bytes",
-          "name": "beneficiarySignature",
-          "type": "bytes"
-        }
-      ],
-      "name": "confirmReceipt",
-      "outputs": [],
-      "stateMutability": "nonpayable",
-      "type": "function"
-    },
-    {
-      "inputs": [
-        {
           "internalType": "string",
           "name": "organizerName",
           "type": "string"
@@ -1771,12 +1855,7 @@
             },
             {
               "internalType": "address payable",
-              "name": "vendor",
-              "type": "address"
-            },
-            {
-              "internalType": "address",
-              "name": "beneficiary",
+              "name": "recipient",
               "type": "address"
             }
           ],
@@ -1987,6 +2066,24 @@
           "internalType": "uint256",
           "name": "milestoneId",
           "type": "uint256"
+        }
+      ],
+      "name": "finalizeStatement",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
         },
         {
           "internalType": "string",
@@ -2012,7 +2109,7 @@
           "type": "uint256"
         }
       ],
-      "name": "flagOverdueDelivery",
+      "name": "flagOverdueStatement",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"
@@ -2580,18 +2677,18 @@
               "type": "uint256"
             },
             {
-              "internalType": "address payable",
-              "name": "vendor",
-              "type": "address"
+              "internalType": "uint256",
+              "name": "spentAmount",
+              "type": "uint256"
             },
             {
-              "internalType": "address",
-              "name": "beneficiary",
+              "internalType": "address payable",
+              "name": "recipient",
               "type": "address"
             },
             {
               "internalType": "bool",
-              "name": "beneficiaryAccepted",
+              "name": "recipientAccepted",
               "type": "bool"
             },
             {
@@ -2606,12 +2703,12 @@
             },
             {
               "internalType": "string",
-              "name": "deliveryProofCID",
+              "name": "statementCID",
               "type": "string"
             },
             {
               "internalType": "bytes32",
-              "name": "deliveryProofHash",
+              "name": "statementHash",
               "type": "bytes32"
             },
             {
@@ -2646,8 +2743,23 @@
             },
             {
               "internalType": "uint256",
-              "name": "deliveryDeadline",
+              "name": "statementDeadline",
               "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "reviewDeadline",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "statementRound",
+              "type": "uint256"
+            },
+            {
+              "internalType": "string",
+              "name": "reviewNote",
+              "type": "string"
             },
             {
               "internalType": "bool",
@@ -2666,7 +2778,7 @@
             },
             {
               "internalType": "bool",
-              "name": "deliveryOverdueFlagged",
+              "name": "overdueFlagged",
               "type": "bool"
             },
             {
@@ -2682,6 +2794,11 @@
             {
               "internalType": "uint256",
               "name": "disbursedAt",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "reportedAt",
               "type": "uint256"
             },
             {
@@ -3279,16 +3396,6 @@
           "internalType": "bytes32",
           "name": "proofHash",
           "type": "bytes32"
-        },
-        {
-          "internalType": "uint256",
-          "name": "sigDeadline",
-          "type": "uint256"
-        },
-        {
-          "internalType": "bytes",
-          "name": "vendorSignature",
-          "type": "bytes"
         }
       ],
       "name": "requestMilestoneRelease",
@@ -3320,6 +3427,77 @@
         }
       ],
       "name": "resolveFlag",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bool",
+          "name": "accept",
+          "type": "bool"
+        },
+        {
+          "internalType": "string",
+          "name": "note",
+          "type": "string"
+        }
+      ],
+      "name": "reviewStatement",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "campaignId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "milestoneId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "spentAmount",
+          "type": "uint256"
+        },
+        {
+          "internalType": "string",
+          "name": "statementCID",
+          "type": "string"
+        },
+        {
+          "internalType": "bytes32",
+          "name": "statementHash",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "sigDeadline",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "recipientSignature",
+          "type": "bytes"
+        }
+      ],
+      "name": "submitStatement",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"
@@ -3386,7 +3564,7 @@
         },
         {
           "internalType": "bool",
-          "name": "isDeliveryProof",
+          "name": "isStatement",
           "type": "bool"
         }
       ],

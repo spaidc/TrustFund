@@ -12,6 +12,7 @@ import {
   FileCheck2,
   Flag,
   Info,
+  Lock,
   Plus,
   RotateCcw,
   Send,
@@ -26,20 +27,15 @@ import {
   Wallet,
   ExternalLink,
 } from "lucide-react";
-import { useWeb3, LOCAL_DEMO_ACCOUNTS } from "../context/Web3Context";
-import {
-  DELIVERY_EIP712_TYPES,
-  INVOICE_EIP712_TYPES,
-  fetchCampaignBundle,
-  getEip712Domain,
-} from "../services/contractService";
+import { useWeb3 } from "../context/Web3Context";
+import { fetchCampaignBundle } from "../services/contractService";
 import { uploadProofFile, uploadStructuredProof } from "../services/ipfsService";
 import {
   CAMPAIGN_STATUS_META,
   CampaignBundle,
   CampaignStatus,
-  InvoiceLineItem,
-  InvoiceProof,
+  EstimateLineItem,
+  EstimateProof,
   MILESTONE_STATUS_META,
   MilestoneData,
   MilestoneStatus,
@@ -61,6 +57,8 @@ import {
   computeDonorAccountPosition,
   computeExpectedMilestonePayout,
 } from "../utils/accounting";
+import { chainNow } from "../utils/clock";
+import { isPaid, toUnits } from "../utils/statement";
 import { SegmentedProgressBar } from "../components/SegmentedProgressBar";
 import {
   CumulativeDonationsChart,
@@ -69,16 +67,27 @@ import {
   computeCampaignBreakdown,
 } from "../components/CampaignCharts";
 import { FundFlowVisualizer } from "../components/FundFlowVisualizer";
+import { FundStatement } from "../components/FundStatement";
+import { StatementReviewActions } from "../components/StatementReviewActions";
 import { TamperCheckerModal } from "../components/TamperCheckerModal";
 import { ConfirmActionModal, ConfirmDialogConfig } from "../components/ConfirmActionModal";
 import { AuditLogTable } from "../components/AuditLogTable";
 import {
-  DeliveryImpactCard,
-  InvoiceProofCard,
+  EstimateCard,
+  ExpenseStatementCard,
   ProposalAndScreeningDrawer,
 } from "../components/StructuredProofViewer";
 
-type DetailTab = "milestones" | "analytics" | "audit";
+type DetailTab = "milestones" | "statement" | "analytics" | "audit";
+
+type EstimateDraftLine = Pick<EstimateLineItem, "description"> & { qty: string; unitPrice: string };
+
+/** qty x unit price in the smallest unit, or null while the line is incomplete. */
+function estimateSubtotal(line: EstimateDraftLine, token?: string): bigint | null {
+  const unit = toUnits(line.unitPrice, token);
+  if (unit === null || !/^\d+$/.test(line.qty)) return null;
+  return unit * BigInt(line.qty);
+}
 
 export const CampaignDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -87,7 +96,6 @@ export const CampaignDetailPage: React.FC = () => {
   const {
     account,
     chainId,
-    walletMode,
     provider,
     readContract,
     writeContract,
@@ -124,17 +132,11 @@ export const CampaignDetailPage: React.FC = () => {
   const [donorNicknameInput, setDonorNicknameInput] = useState<string>("");
   const [myUsdcBalance, setMyUsdcBalance] = useState<bigint>(0n);
 
-  // Structured Invoice Request Form (Actual Requested Amount <= Cap + Vendor EIP-712 Sig!)
+  // Estimate form: the requested amount is always the sum of its lines
   const [activeRequestMsId, setActiveRequestMsId] = useState<number | null>(null);
-  const [requestedEth, setRequestedEth] = useState<string>("");
-  const [invoiceNumber, setInvoiceNumber] = useState<string>("INV-2026-NEW");
-  const [invoiceItems, setInvoiceItems] = useState<InvoiceLineItem[]>([
-    { description: "Relief Supplies / Materials", qty: 100, unitEth: "0.003", subtotalEth: "0.30" },
-  ]);
-  const [invoiceAttachment, setInvoiceAttachment] = useState<File | null>(null);
-  const [vendorSigInput, setVendorSigInput] = useState<string>("");
-  const [vendorSigDeadlineInput, setVendorSigDeadlineInput] = useState<string>("");
-  const [stagedProof, setStagedProof] = useState<{ cid: string; hash: string } | null>(null);
+  const [estimateNumber, setEstimateNumber] = useState<string>("");
+  const [estimateLines, setEstimateLines] = useState<EstimateDraftLine[]>([]);
+  const [estimateFile, setEstimateFile] = useState<File | null>(null);
 
   // Donor Flag Milestone inline form
   const [flaggingMsId, setFlaggingMsId] = useState<number | null>(null);
@@ -152,7 +154,7 @@ export const CampaignDetailPage: React.FC = () => {
     open: boolean;
     milestoneId: number;
     milestoneTitle: string;
-    proofType: "request" | "delivery";
+    proofType: "request" | "statement";
     storedCID: string;
     storedHash: string;
   } | null>(null);
@@ -168,6 +170,9 @@ export const CampaignDetailPage: React.FC = () => {
         const data = await fetchCampaignBundle(readContract, provider, campaignId);
         if (!active) return;
         setBundle(data);
+        if (isTokenCampaign(data.campaign.token)) {
+          setDonateEth((prev) => (prev === "0.2" ? "100" : prev));
+        }
 
         if (account) {
           const [contrib, refundable, claimed, votedCancel, cancelWeight, usdcBal] =
@@ -196,9 +201,6 @@ export const CampaignDetailPage: React.FC = () => {
           setHasVotedCancel(Boolean(votedCancel));
           setMyEligibleCancelWeight(BigInt(cancelWeight));
           setMyUsdcBalance(BigInt(usdcBal));
-          if (isTokenCampaign(data.campaign.token)) {
-            setDonateEth((prev) => (prev === "0.2" ? "100" : prev));
-          }
           const map: Record<number, boolean> = {};
           const sMap: Record<number, bigint> = {};
           data.milestones.forEach((m, idx) => {
@@ -327,137 +329,61 @@ export const CampaignDetailPage: React.FC = () => {
     });
   };
 
-  const buildAndUploadInvoiceProof = async (ms: MilestoneData) => {
-    let attachmentCid: string | undefined;
-    let attachmentName: string | undefined;
-    if (invoiceAttachment) {
-      const upFile = await uploadProofFile(invoiceAttachment);
-      attachmentCid = upFile.cid;
-      attachmentName = upFile.fileName;
-    }
-
-    const tokenAddr = bundle?.campaign.token;
-    const tokenSym = getAssetSymbol(tokenAddr);
-    const reqWei = parseAssetAmount(requestedEth, tokenAddr);
-    const plannedEth = ethers.formatUnits(ms.amount, getAssetDecimals(tokenAddr));
-    const savedWei = ms.amount > reqWei ? ms.amount - reqWei : 0n;
-
-    const invoicePayload: InvoiceProof = {
-      type: "invoice",
-      invoiceNumber: invoiceNumber.trim() || `INV-C${campaignId}-M${ms.id + 1}`,
-      vendor: ms.vendorName,
-      beneficiary: ms.beneficiaryName,
-      requestedEth,
-      plannedEth,
-      savingsNote:
-        savedWei > 0n
-          ? `Saved ${formatAsset(savedWei, tokenAddr)} ${tokenSym} under planned budget — kept in escrow for donors!`
-          : undefined,
-      lineItems: invoiceItems.filter((l) => l.description.trim().length > 0),
-      attachmentCid,
-      attachmentName,
-    };
-
-    const uploaded = await uploadStructuredProof(
-      `invoice-c${campaignId}-m${ms.id + 1}.json`,
-      invoicePayload
-    );
-    return { reqWei, cid: uploaded.cid, hash: uploaded.sha256Hash };
-  };
-
-  const handleLocalVendorSignInvoice = async (ms: MilestoneData) => {
-    if (!contractAddress || !provider) return;
-    setTxBusy(true);
-    setTxNotice(null);
-    try {
-      const { reqWei, cid, hash } = await buildAndUploadInvoiceProof(ms);
-      setStagedProof({ cid, hash });
-
-      const demoVendor = LOCAL_DEMO_ACCOUNTS.find(
-        (a) => a.address.toLowerCase() === ms.vendor.toLowerCase()
-      );
-      if (!demoVendor) {
-        setTxNotice({
-          type: "error",
-          message:
-            "Vendor is not a local Hardhat demo account. Ask the Vendor to sign EIP-712 InvoiceClaim in the Vendor Portal and paste the signature below.",
-        });
-        return;
-      }
-
-      const rpc = new ethers.JsonRpcProvider(
-        (import.meta.env.VITE_DEFAULT_RPC_URL as string) || "http://127.0.0.1:8545"
-      );
-      const vendorSigner = await rpc.getSigner(demoVendor.index);
-      const latestBlock = await rpc.getBlock("latest");
-      const deadline = BigInt((latestBlock?.timestamp ?? Math.floor(Date.now() / 1000)) + 3600);
-      const sig = await vendorSigner.signTypedData(
-        getEip712Domain(chainId, contractAddress),
-        INVOICE_EIP712_TYPES,
-        {
-          campaignId: BigInt(campaignId),
-          milestoneId: BigInt(ms.id),
-          voteRound: BigInt(ms.voteRound),
-          requestedAmount: reqWei,
-          vendor: ms.vendor,
-          beneficiary: ms.beneficiary,
-          proofHash: hash,
-          deadline,
-        }
-      );
-      setVendorSigInput(sig);
-      setVendorSigDeadlineInput(deadline.toString());
-      setTxNotice({
-        type: "success",
-        message: `Vendor (${ms.vendorName}) signed EIP-712 InvoiceClaim! Proof hash ${shortAddress(hash, 6)} ready to submit.`,
-      });
-    } catch (err) {
-      setTxNotice({ type: "error", message: parseContractError(err) });
-    } finally {
-      setTxBusy(false);
-    }
-  };
+  const estimateTotal = estimateLines.reduce<bigint | null>((sum, line) => {
+    const subtotal = estimateSubtotal(line, bundle?.campaign.token);
+    return sum === null || subtotal === null ? null : sum + subtotal;
+  }, 0n);
 
   const handleRequestRelease = async (ms: MilestoneData) => {
-    if (!writeContract || !contractAddress) return;
+    if (!writeContract || !bundle || !estimateTotal) return;
     setTxBusy(true);
     setTxNotice(null);
     try {
-      const reqWei = parseAssetAmount(requestedEth, bundle?.campaign.token);
-      const proof = stagedProof ?? (await buildAndUploadInvoiceProof(ms));
-      const sig = vendorSigInput.trim();
-      const sigDeadline = BigInt(vendorSigDeadlineInput.trim() || "0");
-      if (!sig || sigDeadline === 0n) {
-        setTxNotice({
-          type: "error",
-          message:
-            "Vendor EIP-712 signature & deadline are required. Click 'Sign as Vendor (Local Demo)' or paste the Vendor's signed EIP-712 authorization.",
-        });
-        setTxBusy(false);
-        return;
-      }
-
+      const token = bundle.campaign.token;
+      const symbol = getAssetSymbol(token) as "ETH" | "USDC";
+      const asText = (v: bigint) => ethers.formatUnits(v, getAssetDecimals(token));
+      const file = estimateFile ? await uploadProofFile(estimateFile) : null;
+      const saved = ms.amount - estimateTotal;
+      const payload: EstimateProof = {
+        type: "estimate",
+        estimateNumber: estimateNumber.trim() || `EST-C${campaignId}-M${ms.id + 1}`,
+        recipient: ms.recipientName,
+        asset: symbol,
+        requestedAmount: asText(estimateTotal),
+        plannedAmount: asText(ms.amount),
+        savingsNote:
+          saved > 0n
+            ? `${formatAsset(saved, token)} ${symbol} below the planned budget; the difference stays in escrow.`
+            : undefined,
+        lineItems: estimateLines.map((l) => ({
+          description: l.description.trim(),
+          qty: Number(l.qty),
+          unitPrice: l.unitPrice.trim(),
+          subtotal: asText(estimateSubtotal(l, token)!),
+        })),
+        attachment: file
+          ? { cid: file.cid, sha256: file.sha256Hash, name: file.fileName }
+          : undefined,
+      };
+      const uploaded = await uploadStructuredProof(
+        `estimate-c${campaignId}-m${ms.id + 1}.json`,
+        payload
+      );
       const tx = await writeContract.requestMilestoneRelease(
         campaignId,
         ms.id,
-        reqWei,
-        proof.cid,
-        proof.hash,
-        sigDeadline,
-        sig
+        estimateTotal,
+        uploaded.cid,
+        uploaded.sha256Hash
       );
       await tx.wait();
-      const tokenSym = getAssetSymbol(bundle?.campaign.token);
       setTxNotice({
         type: "success",
-        message: `Milestone #${ms.id + 1} opened for donor voting (${requestedEth} ${tokenSym}, Vendor EIP-712 verified).`,
+        message: `Milestone ${ms.id + 1} is open for donor voting (${formatAsset(estimateTotal, token)} ${symbol}).`,
         txHash: tx.hash,
       });
       setActiveRequestMsId(null);
-      setInvoiceAttachment(null);
-      setVendorSigInput("");
-      setVendorSigDeadlineInput("");
-      setStagedProof(null);
+      setEstimateFile(null);
       triggerRefresh();
     } catch (err) {
       setTxNotice({ type: "error", message: parseContractError(err) });
@@ -465,7 +391,6 @@ export const CampaignDetailPage: React.FC = () => {
       setTxBusy(false);
     }
   };
-  void DELIVERY_EIP712_TYPES;
 
   const handleCopyTx = async (hash: string) => {
     try {
@@ -511,10 +436,14 @@ export const CampaignDetailPage: React.FC = () => {
     milestones.length > 0 &&
     milestones.every(
       (m) =>
-        m.status === MilestoneStatus.Disbursed || m.status === MilestoneStatus.Confirmed
+        m.status === MilestoneStatus.Disbursed ||
+        m.status === MilestoneStatus.Reported ||
+        m.status === MilestoneStatus.Confirmed
     );
   const canAcceptDonations =
-    campaign.status === CampaignStatus.Active && !allMilestonesDisbursed;
+    campaign.status === CampaignStatus.Active &&
+    !allMilestonesDisbursed &&
+    chainNow() <= campaign.deadline;
   const availableEscrow =
     campaign.raisedAmount > campaign.disbursedAmount
       ? campaign.raisedAmount - campaign.disbursedAmount
@@ -526,11 +455,7 @@ export const CampaignDetailPage: React.FC = () => {
     Boolean(account) && account!.toLowerCase() === campaign.organizer.toLowerCase();
   const isRecipientOnCampaign =
     Boolean(account) &&
-    milestones.some(
-      (m) =>
-        m.vendor.toLowerCase() === account!.toLowerCase() ||
-        m.beneficiary.toLowerCase() === account!.toLowerCase()
-    );
+    milestones.some((m) => m.recipient.toLowerCase() === account!.toLowerCase());
   const isDonor = myContribution > 0n;
   const myPosition = computeDonorAccountPosition(campaign, myContribution, myClaimedRefund);
 
@@ -541,19 +466,19 @@ export const CampaignDetailPage: React.FC = () => {
     milestones
   );
 
-  const openTamperChecker = (ms: MilestoneData, proofType: "request" | "delivery") => {
+  const openTamperChecker = (ms: MilestoneData, proofType: "request" | "statement") => {
     setTamperModal({
       open: true,
       milestoneId: ms.id,
       milestoneTitle: ms.title,
       proofType,
-      storedCID: proofType === "request" ? ms.requestProofCID : ms.deliveryProofCID,
-      storedHash: proofType === "request" ? ms.requestProofHash : ms.deliveryProofHash,
+      storedCID: proofType === "request" ? ms.requestProofCID : ms.statementCID,
+      storedHash: proofType === "request" ? ms.requestProofHash : ms.statementHash,
     });
   };
 
   const explorerTxUrl = txNotice?.txHash ? getExplorerTxUrl(chainId, txNotice.txHash) : null;
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = chainNow();
 
   return (
     <div className="space-y-6">
@@ -623,7 +548,9 @@ export const CampaignDetailPage: React.FC = () => {
             </div>
             <span className="inline-flex items-center gap-1 text-xs text-slate-500">
               <Clock className="h-3.5 w-3.5" />
-              Fundraising: {formatTimeRemaining(campaign.deadline)}
+              {campaign.status === CampaignStatus.Active && chainNow() <= campaign.deadline
+                ? `Fundraising: ${formatTimeRemaining(campaign.deadline)}`
+                : "Fundraising ended"}
             </span>
           </div>
 
@@ -827,7 +754,7 @@ export const CampaignDetailPage: React.FC = () => {
               {isRecipientOnCampaign && (
                 <div className="flex items-center justify-between">
                   <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-700">
-                    Verified Partner
+                    Recipient
                   </span>
                   <Link
                     to="/recipient"
@@ -1044,8 +971,15 @@ export const CampaignDetailPage: React.FC = () => {
               <div className="py-4 text-center space-y-1.5">
                 <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" />
                 <div className="text-sm font-bold text-slate-900">
-                  {getCampaignStatusLabel(campaign)}
+                  {campaign.status === CampaignStatus.Active
+                    ? "Fundraising has ended"
+                    : getCampaignStatusLabel(campaign)}
                 </div>
+                {campaign.status === CampaignStatus.Active && (
+                  <p className="text-xs text-slate-500">
+                    Milestones are still being paid and accounted for.
+                  </p>
+                )}
               </div>
             )}
 
@@ -1130,16 +1064,17 @@ export const CampaignDetailPage: React.FC = () => {
       </div>
 
       {/* Clean Tabs */}
-      <div className="border-b border-slate-200 flex items-center gap-6">
+      <div className="border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
         {[
           { id: "milestones" as DetailTab, label: `Milestones (${milestones.length})` },
+          { id: "statement" as DetailTab, label: "Statement (sao kê)" },
           { id: "analytics" as DetailTab, label: "Funds & Flow" },
           { id: "audit" as DetailTab, label: `Audit Log (${events.length})` },
         ].map((tab) => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
+            className={`whitespace-nowrap pb-3 text-sm font-semibold border-b-2 transition cursor-pointer ${
               activeTab === tab.id
                 ? "border-emerald-600 text-emerald-700"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -1150,7 +1085,16 @@ export const CampaignDetailPage: React.FC = () => {
         ))}
       </div>
 
-      {/* TAB 1: Milestones (Structured Invoices, Actual Amounts, Flag/Dispute, Delivery Impact!) */}
+      {activeTab === "statement" && (
+        <FundStatement
+          bundle={bundle}
+          chainId={chainId}
+          contractAddress={contractAddress}
+          getDisplayName={getDisplayName}
+        />
+      )}
+
+      {/* Milestones: estimate -> vote -> payout -> expense statement */}
       {activeTab === "milestones" && (
         <div className="space-y-4">
           {milestones.map((ms) => {
@@ -1178,20 +1122,16 @@ export const CampaignDetailPage: React.FC = () => {
               ms
             );
 
-            const prevDisbursed = milestones
+            const previousUnsettled = milestones
               .slice(0, ms.id)
-              .every(
-                (prev) =>
-                  prev.status === MilestoneStatus.Disbursed ||
-                  prev.status === MilestoneStatus.Confirmed
-              );
+              .find((prev) => prev.status !== MilestoneStatus.Confirmed);
 
             const canRequest =
               isOrganizer &&
               campaign.status === CampaignStatus.Active &&
               goalMet &&
               !hasAnyVotingMs &&
-              prevDisbursed &&
+              !previousUnsettled &&
               ms.status === MilestoneStatus.Locked &&
               availableEscrow > 0n;
             const canVote =
@@ -1205,7 +1145,8 @@ export const CampaignDetailPage: React.FC = () => {
               !ms.flagged &&
               (ms.status === MilestoneStatus.Voting ||
                 ms.status === MilestoneStatus.Approved ||
-                ms.status === MilestoneStatus.Disbursed);
+                ms.status === MilestoneStatus.Disbursed ||
+                ms.status === MilestoneStatus.Reported);
             const canEndorse =
               isInvoiceVerifier &&
               campaign.status === CampaignStatus.Active &&
@@ -1222,20 +1163,19 @@ export const CampaignDetailPage: React.FC = () => {
               campaign.status === CampaignStatus.Active &&
               ms.status === MilestoneStatus.Approved &&
               !ms.flagged;
-            const deliveryOverdue =
+            const statementOverdue =
               ms.status === MilestoneStatus.Disbursed &&
-              ms.deliveryDeadline > 0 &&
-              nowSec > ms.deliveryDeadline;
+              ms.statementDeadline > 0 &&
+              nowSec > ms.statementDeadline;
             const canFlagOverdue =
-              deliveryOverdue &&
-              !ms.deliveryOverdueFlagged &&
-              (isDonor || isInvoiceVerifier);
+              statementOverdue && !ms.overdueFlagged && (isDonor || isInvoiceVerifier);
             const canFinalizeOverdue =
               isConnected &&
+              !ms.flagged &&
               (ms.status === MilestoneStatus.Disbursed ||
                 ms.status === MilestoneStatus.Disputed) &&
-              ms.deliveryDeadline > 0 &&
-              nowSec > ms.deliveryDeadline + 7 * 24 * 60 * 60;
+              ms.statementDeadline > 0 &&
+              nowSec > ms.statementDeadline + 7 * 24 * 60 * 60;
 
             return (
               <div
@@ -1245,7 +1185,7 @@ export const CampaignDetailPage: React.FC = () => {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold text-slate-400">STEP {ms.id + 1}</span>
+                      <span className="text-xs font-bold text-slate-400">MILESTONE {ms.id + 1}</span>
                       <span
                         className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${mMeta.badgeClass}`}
                       >
@@ -1266,18 +1206,17 @@ export const CampaignDetailPage: React.FC = () => {
                           <Flag className="h-3 w-3" /> Flagged Under Dispute
                         </span>
                       )}
-                      {deliveryOverdue && (
+                      {statementOverdue && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                          <AlertTriangle className="h-3 w-3" /> Delivery Overdue
+                          <AlertTriangle className="h-3 w-3" /> Statement Overdue
                         </span>
                       )}
                     </div>
                     <h3 className="text-base font-bold text-slate-900">{ms.title}</h3>
                     <p className="text-xs text-slate-500">{ms.description}</p>
                     <div className="text-xs text-slate-500 pt-0.5">
-                      Paid Vendor: <strong className="text-slate-800">{ms.vendorName}</strong>{" "}
-                      &rarr; Confirms Delivery:{" "}
-                      <strong className="text-emerald-700">{ms.beneficiaryName}</strong>
+                      Recipient: <strong className="text-slate-800">{ms.recipientName}</strong>{" "}
+                      <span className="font-mono">({shortAddress(ms.recipient, 4)})</span>
                     </div>
                   </div>
 
@@ -1295,17 +1234,71 @@ export const CampaignDetailPage: React.FC = () => {
 
                 {ms.flagged && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
-                    <strong>Dispute Flagged by Donor:</strong> {ms.flagReason} (Optimistic pass &amp; payout paused pending Verifier resolution).
+                    <strong>Flagged by a donor:</strong> {ms.flagReason}.{" "}
+                    Everything on this milestone is paused until a verifier resolves it.
                   </div>
                 )}
 
-                {/* Inline Readable Structured Invoice Table */}
+                {ms.status === MilestoneStatus.Locked &&
+                  previousUnsettled &&
+                  campaign.status === CampaignStatus.Active && (
+                    <p className="flex items-center gap-1.5 text-xs text-slate-500">
+                      <Lock className="h-3.5 w-3.5 shrink-0" />
+                      Opens after the expense statement for milestone {previousUnsettled.id + 1} is
+                      accepted.
+                    </p>
+                  )}
+
                 {ms.requestProofCID && (
-                  <InvoiceProofCard cid={ms.requestProofCID} assetSymbol={assetSymbol} />
+                  <EstimateCard cid={ms.requestProofCID} assetSymbol={assetSymbol} />
                 )}
 
-                {/* Inline Readable Structured Delivery & Impact Report */}
-                {ms.deliveryProofCID && <DeliveryImpactCard cid={ms.deliveryProofCID} />}
+                {ms.status === MilestoneStatus.Disbursed && !statementOverdue && (
+                  <p className="flex items-start gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+                    <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {ms.recipientName} received {fmtAmt(ms.disbursedAmount)} {assetSymbol} and must
+                      file an expense statement by {formatDateTime(ms.statementDeadline)} (
+                      {formatTimeRemaining(ms.statementDeadline)}).
+                    </span>
+                  </p>
+                )}
+                {(ms.status === MilestoneStatus.Disbursed ||
+                  ms.status === MilestoneStatus.Disputed) &&
+                  !ms.flagged &&
+                  nowSec > ms.statementDeadline && (
+                    <p className="flex items-start gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {ms.recipientName} received {fmtAmt(ms.disbursedAmount)} {assetSymbol} but filed
+                        no accepted statement by {formatDateTime(ms.statementDeadline)}.{" "}
+                        {ms.overdueFlagged
+                          ? "It is suspended and cannot receive new payouts. "
+                          : "Any donor or verifier can report this. "}
+                        It can still file late. From{" "}
+                        {formatDateTime(ms.statementDeadline + 7 * 24 * 60 * 60)}, anyone can close the
+                        milestone as not accounted for, and donors get the remaining escrow back.
+                      </span>
+                    </p>
+                  )}
+                {ms.status === MilestoneStatus.Disbursed && ms.reviewNote && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                    <strong>Statement returned by the verifier:</strong> {ms.reviewNote}
+                  </p>
+                )}
+
+                {ms.statementCID && isPaid(ms) && (
+                  <ExpenseStatementCard milestone={ms} token={campaign.token} />
+                )}
+
+                {ms.status === MilestoneStatus.Reported && (
+                  <StatementReviewActions
+                    campaign={campaign}
+                    milestone={ms}
+                    busy={txBusy}
+                    runTx={runTx}
+                  />
+                )}
 
                 {/* Voting Panel */}
                 {ms.status === MilestoneStatus.Voting && (
@@ -1319,7 +1312,7 @@ export const CampaignDetailPage: React.FC = () => {
                           <Clock className="h-3.5 w-3.5" />
                           {voteWindowClosed
                             ? "Voting window ended"
-                            : `Ends in ${formatTimeRemaining(ms.voteDeadline)}`}
+                            : `Voting: ${formatTimeRemaining(ms.voteDeadline)}`}
                         </span>
                       )}
                     </div>
@@ -1400,7 +1393,7 @@ export const CampaignDetailPage: React.FC = () => {
                 )}
 
                 {/* Action & Verification Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                <div className="hidden has-[button]:flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
                   <div className="flex flex-wrap items-center gap-2">
                     {canRequest && (
                       <button
@@ -1409,12 +1402,22 @@ export const CampaignDetailPage: React.FC = () => {
                             setActiveRequestMsId(null);
                           } else {
                             setActiveRequestMsId(ms.id);
-                            setRequestedEth(ethers.formatUnits(expectedPayout, assetDecimals));
+                            setEstimateNumber(`EST-C${campaignId}-M${ms.id + 1}`);
+                            setEstimateLines([
+                              {
+                                description: ms.title,
+                                qty: "1",
+                                unitPrice: ethers
+                                  .formatUnits(ms.amount, assetDecimals)
+                                  .replace(/\.0$/, ""),
+                              },
+                            ]);
+                            setEstimateFile(null);
                           }
                         }}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
                       >
-                        <Upload className="h-3.5 w-3.5" /> Submit Itemized Invoice
+                        <Upload className="h-3.5 w-3.5" /> Submit Estimate
                       </button>
                     )}
 
@@ -1426,14 +1429,14 @@ export const CampaignDetailPage: React.FC = () => {
                             setConfirmConfig({
                               title: `Approve Milestone #${ms.id + 1}?`,
                               description:
-                                "Your snapshot voting weight will be recorded in favor of releasing this milestone's funds to the verified Vendor.",
+                                "Your snapshot voting weight will be recorded in favor of paying this milestone to the recipient.",
                               tone: "emerald",
                               confirmLabel: "Confirm Approve Vote",
                               details: [
-                                { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                                { label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` },
                                 {
-                                  label: "Payout Cap",
-                                  value: `${fmtAmt(expectedPayout)} ${assetSymbol} → ${ms.vendorName}`,
+                                  label: "Payout",
+                                  value: `${fmtAmt(expectedPayout)} ${assetSymbol} → ${ms.recipientName}`,
                                 },
                                 {
                                   label: "Your Snapshot Weight",
@@ -1460,7 +1463,7 @@ export const CampaignDetailPage: React.FC = () => {
                               tone: "rose",
                               confirmLabel: "Confirm Reject Vote",
                               details: [
-                                { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                                { label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` },
                                 {
                                   label: "Your Snapshot Weight",
                                   value: `${fmtAmt(mySnapWeight)} ${assetSymbol}`,
@@ -1496,14 +1499,14 @@ export const CampaignDetailPage: React.FC = () => {
                         disabled={txBusy}
                         onClick={() =>
                           setConfirmConfig({
-                            title: `Endorse Milestone #${ms.id + 1} Invoice?`,
+                            title: `Endorse the estimate for milestone ${ms.id + 1}?`,
                             description:
                               "Verifier endorsement adds a capped +20% weight toward optimistic pass (requires ≥20% donor turnout).",
                             tone: "indigo",
                             confirmLabel: "Confirm Endorsement",
                             details: [
-                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
-                              { label: "Vendor", value: ms.vendorName },
+                              { label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` },
+                              { label: "Recipient", value: ms.recipientName },
                             ],
                             onConfirm: () =>
                               runTx(`Verifier Endorse Milestone #${ms.id + 1}`, () =>
@@ -1513,7 +1516,7 @@ export const CampaignDetailPage: React.FC = () => {
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-semibold text-purple-800 hover:bg-purple-100 cursor-pointer"
                       >
-                        <ShieldCheck className="h-3.5 w-3.5" /> Endorse Invoice
+                        <ShieldCheck className="h-3.5 w-3.5" /> Endorse Estimate
                       </button>
                     )}
 
@@ -1527,7 +1530,7 @@ export const CampaignDetailPage: React.FC = () => {
                               "Settles the 7-day voting outcome on-chain based on donor turnout, approval/rejection thresholds, and endorsement.",
                             tone: "amber",
                             confirmLabel: "Finalize Vote",
-                            details: [{ label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` }],
+                            details: [{ label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` }],
                             onConfirm: () =>
                               runTx(`Finalize Vote #${ms.id + 1}`, () =>
                                 writeContract!.finalizeMilestoneVote(campaignId, ms.id)
@@ -1545,21 +1548,21 @@ export const CampaignDetailPage: React.FC = () => {
                         disabled={txBusy}
                         onClick={() =>
                           setConfirmConfig({
-                            title: `Disburse ${fmtAmt(expectedPayout)} ${assetSymbol} to Vendor?`,
+                            title: `Pay ${fmtAmt(expectedPayout)} ${assetSymbol} to the recipient?`,
                             description:
-                              "Funds will be transferred directly from smart-contract escrow to the verified Vendor wallet.",
+                              "The escrow contract transfers the money straight to the recipient's wallet. The recipient then has 30 days to file an expense statement.",
                             tone: "indigo",
                             confirmLabel: `Pay ${fmtAmt(expectedPayout)} ${assetSymbol}`,
                             details: [
-                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` },
                               { label: "Amount", value: `${fmtAmt(expectedPayout)} ${assetSymbol}` },
                               {
-                                label: "Verified Vendor",
-                                value: `${ms.vendorName} (${shortAddress(ms.vendor, 6)})`,
+                                label: "Recipient",
+                                value: `${ms.recipientName} (${shortAddress(ms.recipient, 6)})`,
                               },
                             ],
                             onConfirm: () =>
-                              runTx(`Pay Vendor ${ms.vendorName}`, () =>
+                              runTx(`Payment to ${ms.recipientName}`, () =>
                                 writeContract!.releaseMilestoneFunds(campaignId, ms.id)
                               ),
                           })
@@ -1567,7 +1570,7 @@ export const CampaignDetailPage: React.FC = () => {
                         className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 cursor-pointer"
                       >
                         <Send className="h-3.5 w-3.5" /> Pay {fmtAmt(expectedPayout)} {assetSymbol} to
-                        Vendor
+                        Recipient
                       </button>
                     )}
 
@@ -1576,24 +1579,24 @@ export const CampaignDetailPage: React.FC = () => {
                         disabled={txBusy}
                         onClick={() =>
                           setConfirmConfig({
-                            title: `Flag Overdue Delivery (#${ms.id + 1})?`,
+                            title: `Flag overdue statement (milestone ${ms.id + 1})?`,
                             description:
-                              "Marks this milestone as Disputed because the delivery deadline elapsed without Beneficiary confirmation.",
+                              "The recipient did not file an expense statement in time. This suspends the recipient and gives it a final 7-day grace period.",
                             tone: "rose",
                             confirmLabel: "Flag Overdue",
                             details: [
-                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
-                              { label: "Delivery Deadline", value: formatDateTime(ms.deliveryDeadline) },
+                              { label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` },
+                              { label: "Statement was due", value: formatDateTime(ms.statementDeadline) },
                             ],
                             onConfirm: () =>
-                              runTx(`Flag Overdue Delivery`, () =>
-                                writeContract!.flagOverdueDelivery(campaignId, ms.id)
+                              runTx(`Overdue statement flag`, () =>
+                                writeContract!.flagOverdueStatement(campaignId, ms.id)
                               ),
                           })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
                       >
-                        <Flag className="h-3.5 w-3.5" /> Flag Overdue &amp; Dispute
+                        <Flag className="h-3.5 w-3.5" /> Flag Overdue Statement
                       </button>
                     )}
 
@@ -1602,21 +1605,21 @@ export const CampaignDetailPage: React.FC = () => {
                         disabled={txBusy}
                         onClick={() =>
                           setConfirmConfig({
-                            title: "Mark Unconfirmed & Unlock Refunds?",
+                            title: "Close as not accounted for?",
                             description:
-                              "After the 7-day grace period, this fails the campaign and unlocks proportional refunds of remaining escrow to donors.",
+                              "The grace period is over and no statement was filed. The campaign fails and donors can claim back what is left in escrow.",
                             tone: "rose",
                             confirmLabel: "Confirm & Unlock Refunds",
-                            details: [{ label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` }],
+                            details: [{ label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` }],
                             onConfirm: () =>
-                              runTx(`Finalize Overdue Milestone (Unconfirmed)`, () =>
+                              runTx(`Milestone closed as not accounted for`, () =>
                                 writeContract!.finalizeOverdueMilestone(campaignId, ms.id)
                               ),
                           })
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-900 cursor-pointer"
                       >
-                        <AlertTriangle className="h-3.5 w-3.5" /> Mark Unconfirmed &amp; Unlock Refunds
+                        <AlertTriangle className="h-3.5 w-3.5" /> Close &amp; Unlock Refunds
                       </button>
                     )}
                   </div>
@@ -1628,16 +1631,16 @@ export const CampaignDetailPage: React.FC = () => {
                         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                       >
                         <FileCheck2 className="h-3.5 w-3.5 text-emerald-600" />
-                        Verify Invoice Hash
+                        Verify Estimate Hash
                       </button>
                     )}
-                    {ms.deliveryProofCID && (
+                    {ms.statementCID && (
                       <button
-                        onClick={() => openTamperChecker(ms, "delivery")}
+                        onClick={() => openTamperChecker(ms, "statement")}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
                       >
                         <FileCheck2 className="h-3.5 w-3.5 text-emerald-600" />
-                        Verify Delivery Hash
+                        Verify Statement Hash
                       </button>
                     )}
                   </div>
@@ -1647,17 +1650,17 @@ export const CampaignDetailPage: React.FC = () => {
                 {flaggingMsId === ms.id && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2.5">
                     <div className="text-xs font-bold text-amber-900">
-                      Flag Suspicious Activity to Invoice Verifier Queue (0.01 ETH Anti-Spam Bond)
+                      Report a problem to the verifier (0.01 ETH anti-spam bond)
                     </div>
                     <p className="text-[11px] text-amber-800/90">
-                      Bond is <strong>refunded automatically</strong> if the flag is upheld and{" "}
-                      <strong>forfeited</strong> if dismissed. Flagging a Disbursed milestone moves
-                      it to Disputed and pauses confirmation/subsequent releases. 24h cooldown applies
-                      after resolution.
+                      The bond is <strong>refunded</strong> if the flag is upheld and{" "}
+                      <strong>forfeited</strong> if it is dismissed. While a flag is open, nothing
+                      on this milestone can be paid, filed or accepted. You can flag again 24 hours
+                      after a decision.
                     </p>
                     <input
                       type="text"
-                      placeholder="Describe the discrepancy (e.g., inflated price, damaged goods)..."
+                      placeholder="What is wrong? e.g. inflated price, invoice number does not exist"
                       value={flagReasonInput}
                       onChange={(e) => setFlagReasonInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
@@ -1673,7 +1676,7 @@ export const CampaignDetailPage: React.FC = () => {
                             tone: "amber",
                             confirmLabel: "Submit Flag (0.01 ETH)",
                             details: [
-                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
+                              { label: "Milestone", value: `#${ms.id + 1} · ${ms.title}` },
                               { label: "Reason", value: flagReasonInput.trim() },
                               { label: "Bond", value: "0.01 ETH" },
                             ],
@@ -1702,188 +1705,150 @@ export const CampaignDetailPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* Inline Structured Invoice Request Builder (Actual Amount <= Cap!) */}
                 {activeRequestMsId === ms.id && (
-                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-800">
-                        Structured Invoice Release Request (Max: {fmtAmt(expectedPayout)}{" "}
-                        {assetSymbol})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setInvoiceItems([
-                            ...invoiceItems,
-                            { description: "", qty: 1, unitEth: "0.01", subtotalEth: "0.01" },
-                          ])
-                        }
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
-                      >
-                        <Plus className="h-3 w-3" /> Add Line Item
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-end justify-between gap-3">
                       <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Actual Invoice Amount ({assetSymbol}, &le; {fmtAmt(expectedPayout)})
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min={isUsdc ? "1" : "0.0001"}
-                          max={ethers.formatUnits(expectedPayout, assetDecimals)}
-                          value={requestedEth}
-                          onChange={(e) => setRequestedEth(e.target.value)}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold"
-                        />
+                        <h4 className="text-sm font-bold text-slate-900">
+                          Estimate for {ms.recipientName}
+                        </h4>
+                        <p className="text-slate-600">
+                          Donors vote on this budget. It can be at most {fmtAmt(ms.amount)}{" "}
+                          {assetSymbol}.
+                        </p>
                       </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Invoice Reference #
-                        </label>
+                      <label>
+                        <span className="mb-1 block font-medium text-slate-600">
+                          Estimate number
+                        </span>
                         <input
-                          type="text"
-                          value={invoiceNumber}
-                          onChange={(e) => setInvoiceNumber(e.target.value)}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                          value={estimateNumber}
+                          onChange={(e) => setEstimateNumber(e.target.value)}
+                          className="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                         />
-                      </div>
+                      </label>
                     </div>
 
                     <div className="space-y-1.5">
-                      {invoiceItems.map((line, i) => (
-                        <div key={i} className="grid grid-cols-12 gap-1.5 items-center">
-                          <input
-                            type="text"
-                            placeholder="Item description"
-                            value={line.description}
-                            onChange={(e) =>
-                              setInvoiceItems(
-                                invoiceItems.map((x, idx) =>
-                                  idx === i ? { ...x, description: e.target.value } : x
-                                )
-                              )
-                            }
-                            className="col-span-6 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs"
-                          />
-                          <input
-                            type="number"
-                            placeholder="Qty"
-                            value={line.qty}
-                            onChange={(e) =>
-                              setInvoiceItems(
-                                invoiceItems.map((x, idx) =>
-                                  idx === i ? { ...x, qty: Number(e.target.value) } : x
-                                )
-                              )
-                            }
-                            className="col-span-2 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
-                          />
-                          <input
-                            type="text"
-                            placeholder={`Subtotal ${assetSymbol}`}
-                            value={line.subtotalEth}
-                            onChange={(e) =>
-                              setInvoiceItems(
-                                invoiceItems.map((x, idx) =>
-                                  idx === i ? { ...x, subtotalEth: e.target.value } : x
-                                )
-                              )
-                            }
-                            className="col-span-3 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
-                          />
-                          {invoiceItems.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setInvoiceItems(invoiceItems.filter((_, idx) => idx !== i))
-                              }
-                              className="col-span-1 text-rose-500 hover:text-rose-700 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                      <div className="grid grid-cols-12 gap-1.5 font-medium text-slate-600">
+                        <span className="col-span-5">Item</span>
+                        <span className="col-span-2">Qty</span>
+                        <span className="col-span-2">Unit price</span>
+                        <span className="col-span-2 text-right">Subtotal ({assetSymbol})</span>
+                      </div>
+                      {estimateLines.map((line, i) => {
+                        const subtotal = estimateSubtotal(line, campaign.token);
+                        const update = (patch: Partial<EstimateDraftLine>) =>
+                          setEstimateLines(
+                            estimateLines.map((x, idx) => (idx === i ? { ...x, ...patch } : x))
+                          );
+                        return (
+                          <div key={i} className="grid grid-cols-12 items-center gap-1.5">
+                            <input
+                              aria-label={`Item ${i + 1}`}
+                              value={line.description}
+                              onChange={(e) => update({ description: e.target.value })}
+                              className="col-span-5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                            />
+                            <input
+                              aria-label={`Quantity ${i + 1}`}
+                              inputMode="numeric"
+                              value={line.qty}
+                              onChange={(e) => update({ qty: e.target.value })}
+                              className="col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 tabular-nums"
+                            />
+                            <input
+                              aria-label={`Unit price ${i + 1}`}
+                              inputMode="decimal"
+                              value={line.unitPrice}
+                              onChange={(e) => update({ unitPrice: e.target.value })}
+                              className="col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 tabular-nums"
+                            />
+                            <span className="col-span-2 text-right font-semibold tabular-nums text-slate-900">
+                              {subtotal === null ? "—" : fmtAmt(subtotal)}
+                            </span>
+                            {estimateLines.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={`Remove item ${i + 1}`}
+                                onClick={() =>
+                                  setEstimateLines(estimateLines.filter((_, idx) => idx !== i))
+                                }
+                                className="col-span-1 justify-self-center text-rose-600 hover:text-rose-800 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEstimateLines([
+                            ...estimateLines,
+                            { description: "", qty: "1", unitPrice: "" },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" /> Add item
+                      </button>
                     </div>
 
-                    <input
-                      type="file"
-                      onChange={(e) => {
-                        setInvoiceAttachment(e.target.files?.[0] || null);
-                        setStagedProof(null);
-                      }}
-                      className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:px-3 py-1.5 file:text-xs file:font-semibold file:text-white"
-                    />
+                    <label className="block">
+                      <span className="mb-1 block font-medium text-slate-600">
+                        Quotation file (optional)
+                      </span>
+                      <input
+                        type="file"
+                        onChange={(e) => setEstimateFile(e.target.files?.[0] || null)}
+                        className="block w-full text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-200 file:px-3 file:py-1.5 file:font-semibold file:text-slate-700"
+                      />
+                    </label>
 
-                    {/* Vendor EIP-712 InvoiceClaim Signature Box */}
-                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-indigo-900">
-                          Vendor EIP-712 Invoice Signature (ecrecover verified on-chain)
-                        </span>
-                        {walletMode === "local-demo" && (
-                          <button
-                            type="button"
-                            disabled={txBusy || !requestedEth}
-                            onClick={() => handleLocalVendorSignInvoice(ms)}
-                            className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                          >
-                            Sign with {ms.vendorName} (Local Demo)
-                          </button>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <input
-                          type="text"
-                          placeholder="0x... 65-byte Vendor EIP-712 signature"
-                          value={vendorSigInput}
-                          onChange={(e) => setVendorSigInput(e.target.value)}
-                          className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px]"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Signature deadline (unix sec)"
-                          value={vendorSigDeadlineInput}
-                          onChange={(e) => setVendorSigDeadlineInput(e.target.value)}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px]"
-                        />
-                      </div>
-                    </div>
+                    {estimateTotal !== null && estimateTotal > ms.amount && (
+                      <p className="font-semibold text-rose-700">
+                        The total of {fmtAmt(estimateTotal)} {assetSymbol} is above the planned budget
+                        of {fmtAmt(ms.amount)} {assetSymbol}.
+                      </p>
+                    )}
 
                     <div className="flex gap-2">
                       <button
-                        disabled={txBusy || !requestedEth || !vendorSigInput.trim()}
+                        disabled={
+                          txBusy ||
+                          !estimateTotal ||
+                          estimateTotal > ms.amount ||
+                          estimateLines.some((l) => !l.description.trim())
+                        }
                         onClick={() =>
                           setConfirmConfig({
-                            title: `Submit Milestone #${ms.id + 1} Invoice for Voting?`,
+                            title: `Submit the estimate for milestone ${ms.id + 1}?`,
                             description:
-                              "Anchors the itemized invoice JSON hash on-chain, verifies the Vendor EIP-712 signature, and opens a 7-day donor vote.",
+                              "The estimate's hash is stored on-chain and a 7-day donor vote opens.",
                             tone: "indigo",
-                            confirmLabel: `Request ${requestedEth} ${assetSymbol}`,
+                            confirmLabel: "Submit Estimate",
                             details: [
-                              { label: "Milestone", value: `STEP ${ms.id + 1} · ${ms.title}` },
-                              { label: "Requested Amount", value: `${requestedEth} ${assetSymbol}` },
-                              { label: "Invoice #", value: invoiceNumber.trim() || `INV-C${campaignId}-M${ms.id + 1}` },
-                              { label: "Vendor", value: ms.vendorName },
+                              { label: "Milestone", value: `${ms.id + 1} · ${ms.title}` },
+                              {
+                                label: "Requested",
+                                value: `${fmtAmt(estimateTotal ?? 0n)} ${assetSymbol}`,
+                              },
+                              { label: "Recipient", value: ms.recipientName },
                             ],
                             onConfirm: () => handleRequestRelease(ms),
                           })
                         }
-                        className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                        className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                       >
                         {txBusy
-                          ? "Anchoring Invoice..."
-                          : `Request ${requestedEth} ${assetSymbol} Release`}
+                          ? "Submitting..."
+                          : `Request ${estimateTotal === null ? "—" : fmtAmt(estimateTotal)} ${assetSymbol}`}
                       </button>
                       <button
-                        onClick={() => {
-                          setActiveRequestMsId(null);
-                          setStagedProof(null);
-                        }}
-                        className="rounded-lg px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-200 cursor-pointer"
+                        onClick={() => setActiveRequestMsId(null)}
+                        className="rounded-lg px-3 py-2 text-slate-600 hover:bg-slate-200 cursor-pointer"
                       >
                         Cancel
                       </button>

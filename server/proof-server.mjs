@@ -71,6 +71,26 @@ function isNonEmptyString(v) {
   return typeof v === "string" && v.trim().length > 0;
 }
 
+/** Decimal string -> exact integer (18 decimals), or null. Avoids float rounding in sum checks. */
+function toUnits(v) {
+  if (typeof v !== "string" || !/^\d+(\.\d{1,18})?$/.test(v)) return null;
+  return ethers.parseUnits(v, 18);
+}
+
+// Vietnamese tax codes: 10 digits, 10 digits + "-" + 3-digit branch, or a 12-digit personal ID
+const TAX_ID_PATTERN = /^\d{10}(-\d{3})?$|^\d{12}$/;
+
+/** Every line must be positive and the lines must add up to `total` exactly. */
+function checkLineSum(lineItems, amountKey, total) {
+  let sum = 0n;
+  for (const li of lineItems) {
+    const units = toUnits(li?.[amountKey]);
+    if (units === null || units <= 0n) return `each line needs a positive decimal "${amountKey}"`;
+    sum += units;
+  }
+  return sum === total ? null : `line items add up to ${ethers.formatUnits(sum, 18)}, not ${ethers.formatUnits(total, 18)}`;
+}
+
 function validateProofSchema(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     return "Structured proof must be a JSON object.";
@@ -99,57 +119,78 @@ function validateProofSchema(obj) {
       if (!isNonEmptyString(obj.notes)) return "due_diligence.notes is required.";
       return null;
 
-    case "invoice":
-      if (!isNonEmptyString(obj.invoiceNumber)) return "invoice.invoiceNumber is required.";
-      if (!isNonEmptyString(obj.vendor)) return "invoice.vendor is required.";
-      if (!isNonEmptyString(obj.beneficiary)) return "invoice.beneficiary is required.";
-      if (!isNonEmptyString(obj.requestedEth) || !(Number(obj.requestedEth) > 0)) {
-        return "invoice.requestedEth must be a positive numeric string.";
-      }
-      if (!isNonEmptyString(obj.plannedEth) || !(Number(obj.plannedEth) > 0)) {
-        return "invoice.plannedEth must be a positive numeric string.";
-      }
+    case "estimate": {
+      if (!isNonEmptyString(obj.estimateNumber)) return "estimate.estimateNumber is required.";
+      if (!isNonEmptyString(obj.recipient)) return "estimate.recipient is required.";
+      if (obj.asset !== "ETH" && obj.asset !== "USDC") return "estimate.asset must be ETH or USDC.";
+      const requested = toUnits(obj.requestedAmount);
+      const planned = toUnits(obj.plannedAmount);
+      if (!requested) return "estimate.requestedAmount must be a positive decimal string.";
+      if (!planned) return "estimate.plannedAmount must be a positive decimal string.";
       if (!Array.isArray(obj.lineItems) || obj.lineItems.length === 0) {
-        return "invoice.lineItems must contain at least one itemized line.";
+        return "estimate.lineItems must contain at least one line.";
       }
       for (const li of obj.lineItems) {
         if (!li || !isNonEmptyString(li.description) || !(Number(li.qty) > 0)) {
-          return "Each invoice.lineItems entry requires description and qty > 0.";
+          return "Each estimate line requires a description and qty > 0.";
         }
       }
-      return null;
+      const sumError = checkLineSum(obj.lineItems, "subtotal", requested);
+      return sumError ? `estimate.lineItems: ${sumError}.` : null;
+    }
 
-    case "delivery_impact":
-      if (!isNonEmptyString(obj.confirmedBy)) return "delivery_impact.confirmedBy is required.";
-      if (!isNonEmptyString(obj.location)) return "delivery_impact.location is required.";
-      if (!isNonEmptyString(obj.deliveryDate)) return "delivery_impact.deliveryDate is required.";
-      if (!Number.isInteger(obj.beneficiariesReached) || obj.beneficiariesReached <= 0) {
-        return "delivery_impact.beneficiariesReached must be a positive integer.";
+    case "expense_statement": {
+      if (!isNonEmptyString(obj.preparedBy)) return "expense_statement.preparedBy is required.";
+      if (!isNonEmptyString(obj.location)) return "expense_statement.location is required.";
+      if (!isNonEmptyString(obj.statementDate)) return "expense_statement.statementDate is required.";
+      if (obj.asset !== "ETH" && obj.asset !== "USDC") {
+        return "expense_statement.asset must be ETH or USDC.";
       }
-      if (!isNonEmptyString(obj.unitLabel)) return "delivery_impact.unitLabel is required.";
+      const received = toUnits(obj.receivedAmount);
+      const spent = toUnits(obj.totalSpent);
+      if (!received) return "expense_statement.receivedAmount must be a positive decimal string.";
+      if (!spent) return "expense_statement.totalSpent must be a positive decimal string.";
+      if (spent > received) return "expense_statement.totalSpent cannot exceed receivedAmount.";
+      if (!Array.isArray(obj.lineItems) || obj.lineItems.length === 0) {
+        return "expense_statement.lineItems must contain at least one invoice or receipt.";
+      }
+      const seen = new Set();
+      for (const [i, li] of obj.lineItems.entries()) {
+        const at = `expense_statement.lineItems[${i}]`;
+        if (!li || !isNonEmptyString(li.description)) return `${at}.description is required.`;
+        if (!isNonEmptyString(li.sellerName)) return `${at}.sellerName is required.`;
+        if (!isNonEmptyString(li.invoiceNumber)) return `${at}.invoiceNumber is required.`;
+        if (!isNonEmptyString(li.invoiceDate)) return `${at}.invoiceDate is required.`;
+        if (li.docType === "e_invoice") {
+          if (!TAX_ID_PATTERN.test(String(li.sellerTaxId || ""))) {
+            return `${at}.sellerTaxId must be 10 digits, 10 digits + "-" + 3 digits, or 12 digits.`;
+          }
+          if (!isNonEmptyString(li.invoiceSerial)) return `${at}.invoiceSerial is required.`;
+          const key = `${li.sellerTaxId}|${li.invoiceSerial}|${li.invoiceNumber}`;
+          if (seen.has(key)) return `${at} repeats an invoice that is already listed.`;
+          seen.add(key);
+        } else if (li.docType !== "receipt") {
+          return `${at}.docType must be "e_invoice" or "receipt".`;
+        }
+      }
+      const sumError = checkLineSum(obj.lineItems, "amount", spent);
+      if (sumError) return `expense_statement.lineItems: ${sumError}.`;
+      if (!Number.isInteger(obj.beneficiariesReached) || obj.beneficiariesReached <= 0) {
+        return "expense_statement.beneficiariesReached must be a positive integer.";
+      }
+      if (!isNonEmptyString(obj.unitLabel)) return "expense_statement.unitLabel is required.";
       return null;
+    }
 
     case "entity_kyc":
       if (!isNonEmptyString(obj.orgName)) return "entity_kyc.orgName is required.";
-      if (!isNonEmptyString(obj.entityRole)) return "entity_kyc.entityRole is required.";
       if (!isNonEmptyString(obj.registrationNumber)) {
         return "entity_kyc.registrationNumber is required.";
       }
       return null;
 
-    case "voucher_receipt":
-      if (!Number.isInteger(obj.programId) || obj.programId <= 0) {
-        return "voucher_receipt.programId must be a positive integer.";
-      }
-      if (!isNonEmptyString(obj.vendor)) return "voucher_receipt.vendor is required.";
-      if (!isNonEmptyString(obj.beneficiary)) return "voucher_receipt.beneficiary is required.";
-      if (!Array.isArray(obj.items) || obj.items.length === 0) {
-        return "voucher_receipt.items must be a non-empty array.";
-      }
-      return null;
-
     default:
-      return `Unsupported proof schema type "${String(type)}". Allowed: proposal, due_diligence, invoice, delivery_impact, entity_kyc, voucher_receipt.`;
+      return `Unsupported proof schema type "${String(type)}". Allowed: proposal, due_diligence, estimate, expense_statement, entity_kyc.`;
   }
 }
 
@@ -257,26 +298,47 @@ function saveProfiles() {
   fs.writeFileSync(PROFILES_PATH, JSON.stringify(userProfiles, null, 2));
 }
 
-async function syncEventIndex(chainId = "31337") {
+// Requests share one sync at a time, so the same logs are never appended twice.
+let syncInFlight = null;
+function syncEventIndex(chainId = "31337") {
+  if (!syncInFlight) {
+    syncInFlight = runEventSync(chainId).finally(() => {
+      syncInFlight = null;
+    });
+  }
+  return syncInFlight;
+}
+
+async function runEventSync(chainId) {
   const dep = loadDeployment(chainId);
   const abi = loadAbi("TrustFund");
   if (!dep?.address || !abi) return indexState;
 
-  // Reset cache if contract was redeployed
+  const provider = new ethers.JsonRpcProvider(RPC_URL);
+
+  // Drop the cache if it belongs to another chain. A restarted local node gives the contract the
+  // same address and block numbers, so only the block hash tells the old chain from the new one.
+  const lastBlock =
+    indexState.lastIndexedBlock >= 0 && indexState.lastIndexedBlockHash
+      ? await provider.getBlock(indexState.lastIndexedBlock)
+      : null;
   if (
     indexState.chainId !== String(chainId) ||
-    indexState.contractAddress.toLowerCase() !== dep.address.toLowerCase()
+    indexState.contractAddress.toLowerCase() !== dep.address.toLowerCase() ||
+    !lastBlock ||
+    lastBlock.hash !== indexState.lastIndexedBlockHash
   ) {
     indexState = {
       chainId: String(chainId),
       contractAddress: dep.address,
       lastIndexedBlock: (dep.deployBlock ?? 0) - 1,
+      lastIndexedBlockHash: "",
       events: [],
     };
   }
 
-  const provider = new ethers.JsonRpcProvider(RPC_URL);
-  const latestBlock = await provider.getBlockNumber();
+  const latest = await provider.getBlock("latest");
+  const latestBlock = latest.number;
   const fromBlock = Math.max(dep.deployBlock ?? 0, indexState.lastIndexedBlock + 1);
   if (fromBlock > latestBlock) return indexState;
 
@@ -323,12 +385,13 @@ async function syncEventIndex(chainId = "31337") {
   }
 
   indexState.lastIndexedBlock = latestBlock;
+  indexState.lastIndexedBlockHash = latest.hash;
   fs.writeFileSync(INDEX_CACHE_PATH, JSON.stringify(indexState, null, 2));
   return indexState;
 }
 
 // =============================================================================
-// P3 (§2.3): Gasless Paymaster / Meta-Tx Relayer for 0-ETH Beneficiaries
+// P3 (§2.3): Gasless Paymaster / Meta-Tx Relayer for 0-ETH Recipients
 // =============================================================================
 
 async function handleMetaTxRelay(parsed) {
@@ -356,38 +419,22 @@ async function handleMetaTxRelay(parsed) {
       params.campaignId,
       params.milestoneId,
       params.sigDeadline,
-      params.beneficiarySignature
+      params.recipientSignature
     );
     await tx.wait();
     return { txHash: tx.hash, relayedBy: relayerAddress, action };
   }
 
-  if (action === "confirmReceipt") {
+  if (action === "submitStatement") {
     const trustFund = new ethers.Contract(dep.address, loadAbi("TrustFund"), relayer);
-    const tx = await trustFund.confirmReceipt(
+    const tx = await trustFund.submitStatement(
       params.campaignId,
       params.milestoneId,
-      params.deliveryProofCID,
-      params.deliveryProofHash,
+      params.spentAmount,
+      params.statementCID,
+      params.statementHash,
       params.sigDeadline,
-      params.beneficiarySignature
-    );
-    await tx.wait();
-    return { txHash: tx.hash, relayedBy: relayerAddress, action };
-  }
-
-  if (action === "redeemVoucherWithSignature") {
-    if (!dep.voucherAddress) throw new Error("AidVoucher1155 not deployed on this network.");
-    const voucher = new ethers.Contract(dep.voucherAddress, loadAbi("AidVoucher1155"), relayer);
-    const tx = await voucher.redeemVoucherWithSignature(
-      params.programId,
-      params.beneficiary,
-      params.vendor,
-      params.quantity,
-      params.receiptCID,
-      params.receiptHash,
-      params.sigDeadline,
-      params.beneficiarySignature
+      params.recipientSignature
     );
     await tx.wait();
     return { txHash: tx.hash, relayedBy: relayerAddress, action };
@@ -442,7 +489,7 @@ const server = http.createServer(async (req, res) => {
       const chainId = url.searchParams.get("chainId") || "31337";
       const campaignIdParam = url.searchParams.get("campaignId");
       const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
-      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 100)));
+      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") || 100)));
 
       const state = await syncEventIndex(chainId);
       let list = [...state.events].reverse();
@@ -669,7 +716,7 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`TrustFund Proof Server, Event Indexer & Gasless Relayer on http://127.0.0.1:${PORT}`);
   console.log(`  Storage Mode:       ${PINATA_JWT ? "Pinata IPFS + Local Cache" : "Local Shared Store (Centralized Demo)"}`);
   console.log(`  Upload Auth:        ${REQUIRE_UPLOAD_AUTH ? "EIP-191 Wallet Signature REQUIRED" : "Disabled"}`);
-  console.log(`  Schema Validation:  Strict (proposal, due_diligence, invoice, delivery_impact, entity_kyc, voucher_receipt)`);
+  console.log(`  Schema Validation:  Strict (proposal, due_diligence, estimate, expense_statement, entity_kyc)`);
   console.log(`  Event Indexer:      GET /api/indexer/events (RPC: ${RPC_URL})`);
   console.log(`  Gasless Relayer:    POST /api/relay/meta-tx`);
 });

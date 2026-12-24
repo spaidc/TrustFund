@@ -23,7 +23,7 @@ interface TamperCheckerModalProps {
   campaignId: number;
   milestoneId: number;
   milestoneTitle: string;
-  proofType: "request" | "delivery";
+  proofType: "request" | "statement";
   storedCID: string;
   storedHash: string;
   readContract: Contract | null;
@@ -63,7 +63,7 @@ export const TamperCheckerModal: React.FC<TamperCheckerModalProps> = ({
             campaignId,
             milestoneId,
             hash,
-            proofType === "delivery"
+            proofType === "statement"
           )
         );
         setOnChainVerified(chainMatch);
@@ -121,7 +121,7 @@ export const TamperCheckerModal: React.FC<TamperCheckerModalProps> = ({
               </h3>
               <p className="text-xs text-slate-500">
                 Milestone #{milestoneId + 1}: {milestoneTitle} &bull;{" "}
-                {proofType === "request" ? "Invoice Proof" : "Delivery & Impact Proof"}
+                {proofType === "request" ? "Estimate" : "Expense statement"}
               </p>
             </div>
           </div>
@@ -270,8 +270,9 @@ export const TamperCheckerModal: React.FC<TamperCheckerModalProps> = ({
             <Info className="h-4 w-4 shrink-0 mt-0.5 text-slate-400" />
             <span>
               <strong>Scope of Verification:</strong> A matching SHA-256 hash proves the document
-              has not been modified since it was anchored on-chain. Real-world delivery is
-              cross-verified independently by the designated Beneficiary wallet.
+              has not been modified since it was anchored on-chain. It does not prove that an invoice
+              is genuine; a verifier reviews each statement, and e-invoices can be looked up on the
+              tax authority portal.
             </span>
           </div>
         </div>

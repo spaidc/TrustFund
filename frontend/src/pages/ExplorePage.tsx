@@ -15,6 +15,7 @@ import {
   MilestoneStatus,
   getCampaignStatusLabel,
 } from "../types/charity";
+import { chainNow } from "../utils/clock";
 import { formatTimeRemaining } from "../utils/format";
 import { SegmentedProgressBar } from "../components/SegmentedProgressBar";
 
@@ -92,7 +93,7 @@ export const ExplorePage: React.FC = () => {
             Explore Verified Causes
           </h1>
           <p className="text-sm text-slate-500">
-            Support transparent charity campaigns where every milestone is approved by donors and paid directly to recipients.
+            Support transparent charity campaigns where donors approve every milestone, the money goes straight to the recipient, and every payout is accounted for with invoices.
           </p>
         </div>
 
@@ -224,12 +225,14 @@ export const ExplorePage: React.FC = () => {
                       </span>
                       <span>&bull;</span>
                       <span>
-                        {confirmedCount}/{c.milestoneCount} delivered
+                        {confirmedCount}/{c.milestoneCount} settled
                       </span>
                       <span>&bull;</span>
                       <span className="inline-flex items-center gap-1">
                         <Clock className="h-3 w-3" />
-                        {formatTimeRemaining(c.deadline)}
+                        {c.status === CampaignStatus.Active && chainNow() <= c.deadline
+                          ? formatTimeRemaining(c.deadline)
+                          : "Fundraising ended"}
                       </span>
                     </div>
                     <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition" />

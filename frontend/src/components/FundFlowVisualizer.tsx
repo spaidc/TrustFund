@@ -5,8 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Lock,
-  Shield,
-  Store,
+  Receipt,
   Users,
 } from "lucide-react";
 import {
@@ -19,6 +18,7 @@ import {
 } from "../types/charity";
 import { formatAsset, getAssetSymbol, getExplorerTxUrl, shortAddress } from "../utils/format";
 import { computeExpectedMilestonePayout } from "../utils/accounting";
+import { isPaid } from "../utils/statement";
 
 interface FundFlowVisualizerProps {
   campaign: CampaignData;
@@ -31,10 +31,7 @@ interface FundFlowVisualizerProps {
   profiles?: Record<string, string>;
 }
 
-/**
- * 4-Stage Cross-Verified Flow:
- * Donors -> Smart Contract Escrow -> Verified Vendors (Paid ETH/USDC) -> Independent Beneficiaries (Confirm Delivery)
- */
+/** Donors -> escrow contract -> recipient wallet -> expense statement */
 export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
   campaign,
   donors,
@@ -64,16 +61,13 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
       <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-base font-bold text-slate-900">
-            End-to-End Cross-Verified Flow (Donor &rarr; Escrow &rarr; Vendor &rarr; Beneficiary)
+            Money flow: Donors &rarr; Escrow &rarr; Recipient &rarr; Expense statement
           </h3>
           <p className="text-xs text-slate-500">
-            Smart Contract Escrow pays verified Vendors directly; independent Beneficiaries sign physical delivery confirmation.
+            The contract pays recipients directly. Each recipient then accounts for the money with
+            invoices.
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-700">
-          <Shield className="h-3.5 w-3.5" />
-          2-Party Last-Mile Cross-Check
-        </span>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-center">
@@ -138,7 +132,7 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                 <span className="font-bold">{fmt(campaign.raisedAmount)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-600">Paid Vendors:</span>
+                <span className="text-slate-600">Paid out:</span>
                 <span className="font-bold text-emerald-700">
                   {fmt(campaign.disbursedAmount)}
                 </span>
@@ -153,16 +147,16 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
           </div>
         </div>
 
-        {/* Stage 3 & 4: Verified Vendor -> Independent Beneficiary */}
+        {/* Stage 3 & 4: Recipient -> expense statement */}
         <div className="xl:col-span-6 space-y-2.5">
           <div className="grid grid-cols-2 gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
             <span className="flex items-center gap-1.5">
-              <Store className="h-3.5 w-3.5 text-indigo-600" />
-              3. Paid Vendor
+              <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+              3. Recipient
             </span>
             <span className="flex items-center gap-1.5">
-              <Building2 className="h-3.5 w-3.5 text-emerald-600" />
-              4. Beneficiary Confirms
+              <Receipt className="h-3.5 w-3.5 text-emerald-600" />
+              4. Statement
             </span>
           </div>
 
@@ -177,18 +171,18 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                 key={ms.id}
                 className="grid grid-cols-1 sm:grid-cols-11 gap-2 items-center rounded-xl border border-slate-200 bg-slate-50/70 p-3"
               >
-                {/* Vendor Node */}
+                {/* Recipient */}
                 <div className="sm:col-span-5 rounded-lg bg-white border border-slate-200 p-2.5">
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[11px] font-bold text-slate-900 truncate">
-                      M{ms.id + 1}: {ms.vendorName}
+                    <span className="text-[11px] font-bold text-slate-900">
+                      M{ms.id + 1}: {ms.recipientName}
                     </span>
                     <span className="text-xs font-bold text-indigo-700 shrink-0">
                       {fmt(amountShown)}
                     </span>
                   </div>
                   <div className="font-mono text-[10px] text-slate-400">
-                    {shortAddress(ms.vendor, 4)}
+                    {shortAddress(ms.recipient, 4)}
                   </div>
                   {txHash && (
                     <div className="mt-1 text-[10px]">
@@ -210,12 +204,12 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                   )}
                 </div>
 
-                {/* Delivery Arrow */}
+                
                 <div className="hidden sm:flex sm:col-span-1 justify-center text-emerald-500">
                   <ArrowRight className="h-4 w-4" />
                 </div>
 
-                {/* Beneficiary Node */}
+                {/* Statement */}
                 <div
                   className={`sm:col-span-5 rounded-lg border p-2.5 ${
                     ms.status === MilestoneStatus.Confirmed
@@ -223,11 +217,12 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                       : "border-slate-200 bg-white"
                   }`}
                 >
-                  <div className="text-[11px] font-bold text-slate-900 truncate">
-                    {ms.beneficiaryName}
-                  </div>
-                  <div className="font-mono text-[10px] text-slate-400">
-                    {shortAddress(ms.beneficiary, 4)}
+                  <div className="text-[11px] font-bold text-slate-900">
+                    {ms.statementCID
+                      ? `${fmt(ms.spentAmount)} spent of ${fmt(ms.disbursedAmount)}`
+                      : isPaid(ms)
+                      ? "Not filed yet"
+                      : "After payout"}
                   </div>
                   <span
                     className={`mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
@@ -237,7 +232,7 @@ export const FundFlowVisualizer: React.FC<FundFlowVisualizerProps> = ({
                     ) : (
                       <Clock className="h-3 w-3" />
                     )}
-                    {ms.status === MilestoneStatus.Confirmed ? "Confirmed" : meta.label}
+                    {meta.label}
                   </span>
                 </div>
               </div>

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Download, ExternalLink, FileSpreadsheet, FileJson, Filter } from "lucide-react";
 import { AuditEvent, CampaignData, DonationData, MilestoneData } from "../types/charity";
 import { formatDateTime, getExplorerTxUrl, shortAddress } from "../utils/format";
-import { exportAuditStatementCSV, exportAuditStatementJSON } from "../services/exportService";
+import { exportAuditLogCSV, exportAuditStatementJSON } from "../services/exportService";
 
 interface AuditLogTableProps {
   events: AuditEvent[];
@@ -27,12 +27,15 @@ const EVENT_BADGE_STYLES: Record<string, string> = {
   MilestoneApproved: "bg-indigo-100 text-indigo-800 border-indigo-300",
   MilestoneRejected: "bg-orange-50 text-orange-700 border-orange-200",
   FundsDisbursed: "bg-sky-50 text-sky-700 border-sky-200",
-  ReceiptConfirmed: "bg-emerald-100 text-emerald-800 border-emerald-300",
+  StatementSubmitted: "bg-violet-50 text-violet-700 border-violet-200",
+  StatementAccepted: "bg-emerald-100 text-emerald-800 border-emerald-300",
+  StatementReturned: "bg-orange-50 text-orange-700 border-orange-200",
+  StatementOverdueFlagged: "bg-rose-50 text-rose-700 border-rose-200",
   RefundClaimed: "bg-rose-100 text-rose-800 border-rose-300",
 };
 
 /**
- * Value-Add #3: Live Immutable On-Chain Audit Log + 1-Click CSV/JSON Statement Export
+ * Every contract event, with CSV/JSON export
  */
 export const AuditLogTable: React.FC<AuditLogTableProps> = ({
   events,
@@ -58,9 +61,9 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({
 
   const handleExportCsv = () => {
     const prefix = campaign
-      ? `trustfund-campaign-${campaign.id}-statement`
-      : "trustfund-global-statement";
-    exportAuditStatementCSV(filteredEvents, prefix);
+      ? `trustfund-campaign-${campaign.id}-audit-log`
+      : "trustfund-global-audit-log";
+    exportAuditLogCSV(filteredEvents, prefix);
   };
 
   const handleExportJson = () => {

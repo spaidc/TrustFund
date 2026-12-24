@@ -163,11 +163,11 @@ export async function uploadProofFile(
 }
 
 /**
- * Submits a signed EIP-712 meta-transaction to the Paymaster Relayer (0 ETH gas for Beneficiary).
+ * Submits a signed EIP-712 meta-transaction to the Paymaster Relayer (0 ETH gas for the Recipient).
  */
 export async function relayMetaTx(
   chainId: number,
-  action: "acceptMilestoneAssignmentBySig" | "confirmReceipt" | "redeemVoucherWithSignature",
+  action: "acceptMilestoneAssignmentBySig" | "submitStatement",
   params: Record<string, unknown>
 ): Promise<{ txHash: string; relayedBy: string; action: string }> {
   const res = await fetch("/api/relay/meta-tx", {
