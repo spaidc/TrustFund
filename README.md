@@ -1,95 +1,160 @@
-# TrustFund — Transparent End-to-End Charity Tracking DApp
+# TrustFund — Transparent Charity Tracking DApp
 
-> **Blockchain & Cryptocurrency Course Project (INS3212) — Topic 5:**  
+> **Blockchain & Cryptocurrency Course Project (INS3212) — Topic 5:**
 > *"Blockchain for transparent tracking from donor to recipient in charity"*
 
-**TrustFund** is a non-custodial Ethereum DApp designed to improve financial transparency in charity fundraising through **Smart Contract Escrow**, **Stake-Weighted Snapshot Governance**, **Direct-to-Vendor Payouts with Independent Beneficiary Delivery Confirmation**, **Hard Planned Budget Caps**, and **Cryptographic SHA-256 Document Integrity Verification**.
+TrustFund holds charity donations in a smart contract and pays them **straight to the recipient organisation**, one milestone at a time. After each payout the recipient files an **expense statement (sao kê)** listing every invoice. The next milestone stays locked until that statement is accepted.
 
-> For an honest analysis of what blockchain enforces vs. off-chain trust assumptions (Oracle / Last-Mile boundaries), see [docs/THREAT_MODEL_AND_LIMITATIONS.md](docs/THREAT_MODEL_AND_LIMITATIONS.md).
+```text
+Donors ──▶ Escrow contract ──▶ Recipient ──▶ Expense statement ──▶ next milestone opens
+           (ETH or USDC)       (KYC-verified)  (invoices, reviewed)
+```
 
----
+## The idea in one comparison
 
-## Key Features
+A milestone works like a cash advance at a company:
 
-- **Dual-Asset Non-Custodial Escrow — Native ETH & USDC Stablecoin (`TrustFund.sol`, `MockUSDC.sol`):** Donations (in Native ETH or whitelisted 6-decimal USDC via `SafeERC20`) are locked directly inside the Solidity contract; organizers can never withdraw funds to personal wallets (enforced by on-chain **Anti-Self-Dealing** guards).
-- **Strict Vendor/Beneficiary Separation, Dual-Admin Four-Eyes Registry & Multisig Timelock Governance (`RecipientRegistry.sol`, `GovernanceMultisigTimelock.sol`):** Granular on-chain roles (`ENTITY_VERIFIER_ROLE`, `INVOICE_VERIFIER_ROLE`, `PAUSER_ROLE`) are deployed cleanly under a **2-Admin model** (**Platform Admin `#0`** for Beneficiary KYC, approvals, invoice endorsement, disputes & pause + **Compliance Co-Admin `#9`** for independent Vendor KYC), with `DEFAULT_ADMIN_ROLE` governed by a **2-of-2 Multisig + Timelock**. Dual-role (`Both`) wallets are blocked, Vendor and Beneficiary must be attested by two distinct admins (`vendor.verifiedBy != beneficiary.verifiedBy`), and the Vendor's attestor can never endorse that Vendor's invoices (`endorser != vendor.verifiedBy`).
-- **EIP-712 Cryptographic Co-Signatures (`TrustFundLib.sol`):** Every milestone release verifies the **Vendor's EIP-712 `InvoiceClaim`** signature on-chain via `ecrecover`, and every delivery confirmation verifies the **Beneficiary's EIP-712 `DeliveryConfirmation`** signature.
-- **Anti-Dilution Governance Snapshot, 35% Whale Cap & Mandatory Donor Quorum:** Voting power locks permanently when 100% goal is first reached (blocking late-whale dilution across all milestones), enforces a 35% per-wallet vote cap on multi-donor campaigns (≥ 4 donors), requires ≥ 50% for instant approval, and strictly requires ≥ 20% real donor turnout + capped +20% endorsement for ≥ 40% optimistic approval.
-- **Hard Milestone Budget Caps, 90-Day Refund Window & Dust Sweep:** Milestone payouts can never exceed planned budgets (`requestedAmount <= m.amount`). Overfunding & invoice savings refund proportionally via pull-over-push (`claimRefund()`, `ReentrancyGuard` + CEI) within a 90-day window, after which Multisig+Timelock sweeps rounding dust/unclaimed balances cleanly (`disbursed + refunded + swept == raised`).
-- **Overdue Delivery Exit Path, Anti-Griefing Dispute Bonds & O(log n) Gas Safety:** Overdue milestones transition `Disbursed -> Disputed -> Unconfirmed` after a 7-day grace period, failing the campaign and unlocking remaining escrow. Donor flags require a `0.01 ETH` refundable/forfeitable bond and 24h cooldown. Checkpoint lookups use O(log n) binary search, all list views support pagination, and strings enforce on-chain length caps.
-- **Closed-Loop Last-Mile Aid Vouchers (`AidVoucher1155.sol`) & Gasless Beneficiary Meta-Tx:** Soulbound (non-transferable) ERC-1155 vouchers redeemable exclusively at whitelisted Vendors (WFP *Building Blocks* model), paired with a Paymaster Relayer (`/api/relay/meta-tx`) so 0-ETH rural beneficiaries can sign consent, delivery confirmations, and voucher redemptions gaslessly.
-- **Hardened Proof Server, Storage Provenance & Event Indexer (`server/proof-server.mjs`, `subgraph/`):** Enforces JSON schema validation + EIP-191 wallet-signature authentication on uploads, exposes storage provenance (`Pinata IPFS` vs `Local Demo Store`) in the Tamper Checker, and indexes events incrementally via `/api/indexer/events` (plus a production The Graph `subgraph/` manifest).
-- **Value-Add Transparency Tools:**
-  1. **Interactive End-to-End Fund Flow Visualizer** (`Donor -> Escrow -> Verified Vendor -> Independent Beneficiary`)
-  2. **On-Chain Receipt Tamper Checker** (`SHA-256` verification via `verifyMilestoneProofHash()`)
-  3. **1-Click On-Chain Audit Statement Export** (`CSV` & `JSON` from Ethereum Event Logs)
-  4. **On-Chain Donation Passport** (individual proportional breakdown per `Donation #ID`)
-- **4 Financial Transparency Charts (`recharts`):** Segmented Milestone Progress Bar, Fund Lifecycle Breakdown Donut Chart, Donor Voting Power Share Chart, and Cumulative Donations Over Time.
+| Step | In a company | In TrustFund |
+| :-: | :--- | :--- |
+| 1 | Staff request an advance with a quotation (*đề nghị tạm ứng + báo giá*) | The organizer submits an itemized **estimate** |
+| 2 | The manager and accountant approve it | A verifier endorses it and donors vote |
+| 3 | The company transfers the advance (*tạm ứng*) | The escrow contract pays the recipient's wallet |
+| 4 | Staff hand in red invoices to settle it (*hóa đơn đỏ, quyết toán*) | Within 30 days the recipient files a **statement**: seller, tax ID, invoice number, amount, file |
+| 5 | No settlement, no new advance | The next milestone stays locked until the statement is accepted |
+
+The blockchain proves how much was paid, to whom and when, and that a filed document has not changed since. It cannot prove that an invoice is genuine; a verifier and the donors check that. See [docs/THREAT_MODEL_AND_LIMITATIONS.md](docs/THREAT_MODEL_AND_LIMITATIONS.md).
 
 ---
 
-## Project Structure
+## What it looks like
+
+**1. The money flow.** Donors fund the escrow contract, the contract pays the recipient, the recipient accounts for it.
+
+![Money flow from donors to escrow to recipient to expense statement](docs/screenshots/02-money-flow.png)
+
+**2. Before a payout.** The organizer submits an itemized estimate, a verifier endorses it and donors vote.
+
+![Estimate and donor vote for a milestone](docs/screenshots/03-estimate-and-vote.png)
+
+**3. After a payout.** The fund statement (*sao kê*) lists every movement and the invoices behind it, and checks the closing balance against the contract.
+
+![Fund statement with invoices](docs/screenshots/06-fund-statement.png)
+
+**4. Checking a document.** Changing one character in a filed statement changes its hash, so the app reports a mismatch with the hash stored on-chain.
+
+![A changed document is detected](docs/screenshots/09-hash-check-changed.png)
+
+<details>
+<summary>More screens: campaign list, statement form, verifier review, matching document</summary>
+
+![Campaign list](docs/screenshots/01-explore.png)
+![Expense statement form](docs/screenshots/04-expense-statement-form.png)
+![Verifier review of a statement](docs/screenshots/05-verifier-review.png)
+![A document that matches its on-chain hash](docs/screenshots/08-hash-check-match.png)
+
+</details>
+
+All organisations, invoices and tax IDs in the demo are fictional.
+
+---
+
+## Roles
+
+| Role | What it does |
+| :--- | :--- |
+| **Donor** | Donates ETH or USDC, votes on each estimate, flags problems, claims refunds |
+| **Organizer** | Creates the campaign and submits estimates. Never receives the money |
+| **Recipient** | A verified organisation that accepts the assignment, receives the payout and files the statement |
+| **Campaign & Statement Verifier** | Approves campaigns, endorses estimates, reviews statements, resolves flags |
+| **Recipient KYC Verifier** | Verifies recipient organisations. The contract stops this wallet from also approving that recipient's spending |
+
+## Key features
+
+- **Escrow in ETH or USDC.** The organizer has no way to withdraw, and cannot name itself as a recipient.
+- **Expense statement with review.** The contract stores the amount spent and the SHA-256 hash of the statement. A verifier accepts it or returns it with a reason. Donors can flag it during the 7-day review. If nobody responds in 7 days, anyone can settle it, so an idle verifier cannot freeze a campaign.
+- **Consequences for silence.** No statement after 30 days: any donor can report it and the recipient is suspended. After 7 more days the campaign can be closed and donors get the remaining escrow back.
+- **Fund statement page (sao kê).** A bank-style ledger (date, description, in, out, balance, transaction) with the invoices behind each payout, checked against the contract's own balance. Exports to CSV and JSON.
+- **Donor voting by contribution.** Voting weight is fixed when the goal is reached, so late donors cannot dilute earlier ones. Campaigns with four or more donors cap each wallet at 35%.
+- **Refunds.** Cancelled or failed campaigns and unspent budget are refunded in proportion to each donation.
+- **Document check.** Anyone can upload a file and compare its hash with the one on-chain.
+- **No gas needed for recipients.** They sign with EIP-712 and a relayer submits the transaction.
+
+---
+
+## Project structure
 
 ```text
 Blockchain Project/
-├── contracts/                  # Hardhat + Solidity 0.8.24 + OpenZeppelin v5
+├── contracts/                    # Hardhat + Solidity 0.8.24 + OpenZeppelin v5
 │   ├── contracts/
-│   │   ├── TrustFund.sol
-│   │   ├── TrustFundLib.sol
-│   │   ├── RecipientRegistry.sol
-│   │   ├── GovernanceMultisigTimelock.sol
-│   │   ├── MockUSDC.sol
-│   │   ├── AidVoucher1155.sol
-│   │   └── mocks/MaliciousRecipient.sol
-│   ├── scripts/
-│   │   ├── deploy.ts           # Deploys & auto-syncs ABI + address to frontend
-│   │   ├── seed-demo.ts        # Seeds 4 realistic demo campaigns on localhost
-│   │   └── fast-forward.ts     # Advances EVM clock 25 days for Expired Refund demo
+│   │   ├── TrustFund.sol                  # Entry point: campaigns, donations, votes, payouts, refunds
+│   │   ├── TrustFundLib.sol               # Milestone, statement and dispute logic
+│   │   ├── RecipientRegistry.sol          # Recipient KYC and verifier roles
+│   │   ├── GovernanceMultisigTimelock.sol # 2-of-2 admin with a time delay
+│   │   └── MockUSDC.sol                   # Test stablecoin
+│   ├── scripts/                  # deploy.ts, seed-demo.ts, fast-forward.ts
 │   └── test/TrustFund.test.ts
-├── frontend/                   # React + Vite + TypeScript + Tailwind + ethers.js v6
-├── server/proof-server.mjs     # Schema-validated, wallet-auth proof store + indexer + gasless relayer
-├── subgraph/                   # The Graph Subgraph manifest & GraphQL schema for Sepolia/Mainnet
+├── frontend/                     # React + Vite + TypeScript + Tailwind + ethers v6
+├── server/proof-server.mjs       # Document store, event indexer, gasless relayer
+├── subgraph/                     # Draft schema for The Graph (not used by the app)
 └── docs/
-    ├── THREAT_MODEL_AND_LIMITATIONS.md
+    ├── PROJECT_OVERVIEW.md
+    ├── DEMO_CHEAT_SHEET.md
     ├── DEMO_AND_SEPOLIA_GUIDE.md
-    └── sample-proofs/          # Generated by seed-demo.ts for Tamper Checker demo
+    ├── THREAT_MODEL_AND_LIMITATIONS.md
+    ├── screenshots/
+    ├── future-work/              # AidVoucher1155.sol, not deployed
+    └── sample-proofs/            # Files for the document check demo
 ```
 
 ---
 
-## Quick Start (Local Hardhat Demo)
+## Quick start (local)
 
-### 1. Install Dependencies
 ```bash
-npm run install:all
+npm run install:all              # once
+npm run contracts:test           # 28 tests
 ```
 
-### 2. Run Smart Contract Tests & Gas Report
-```bash
-npm run contracts:test
-npm run contracts:gas
-```
+Then use three terminals:
 
-### 3. Start Local Blockchain Node (Terminal 1)
 ```bash
+# Terminal 1: local blockchain (http://127.0.0.1:8545, chain ID 31337)
 npm run contracts:node
-```
-Keep Terminal 1 running. It exposes `http://127.0.0.1:8545` (`Chain ID: 31337`) with 20 pre-funded test accounts (10,000 ETH each).
 
-### 4. Deploy & Seed Demo Data (Terminal 2)
-```bash
+# Terminal 2: contracts, demo data, document server (port 4000)
 npm run contracts:deploy:local
 npm run contracts:seed:local
-```
+npm run proofs:server
 
-### 5. Launch Frontend DApp (Terminal 3)
-```bash
+# Terminal 3: web app
 npm run frontend:dev
 ```
-Open `http://localhost:5173` in your browser and connect MetaMask (Network: `Hardhat Localhost`, RPC: `http://127.0.0.1:8545`, Chain ID: `31337`).
 
----
+Open `http://localhost:5173` and pick a demo account from the menu in the top right corner. MetaMask also works.
 
-## Finalizing on Ethereum Sepolia Testnet (Phase 6)
+The demo script is in [docs/DEMO_CHEAT_SHEET.md](docs/DEMO_CHEAT_SHEET.md). Sepolia deployment is in [docs/DEMO_AND_SEPOLIA_GUIDE.md](docs/DEMO_AND_SEPOLIA_GUIDE.md).
 
-See [docs/DEMO_AND_SEPOLIA_GUIDE.md](docs/DEMO_AND_SEPOLIA_GUIDE.md) for the complete Sepolia deployment, Etherscan source verification, Pinata IPFS setup, and 12-Screenshot Report Evidence Checklist.
+## Tests and measurements
+
+`npm run contracts:test` runs 28 tests covering the full donation-to-statement cycle, refunds, disputes, deadlines, role separation, signatures, reentrancy and vote dilution. Coverage is 81% of lines and 50% of branches, so not every failure path is tested.
+
+Average gas from the test suite:
+
+| Action | Paid by | Gas |
+| :--- | :--- | ---: |
+| Create a campaign | Organizer | 926,353 |
+| Donate ETH | Donor | 462,932 |
+| Donate USDC | Donor | 547,403 |
+| Vote on an estimate | Donor | 108,737 |
+| Pay a milestone | Organizer or verifier | 171,790 |
+| File a statement | Recipient, or the relayer | 174,482 |
+| Review a statement | Verifier | 121,723 |
+| Claim a refund | Donor | 106,469 |
+
+A donation costs far more than a plain transfer (21,000 gas) because the contract stores the donor's record and voting checkpoint. On Ethereum mainnet this would be too expensive for small donations; a layer-2 network would suit real use better.
+
+## Future work
+
+- **Aid vouchers.** `docs/future-work/AidVoucher1155.sol` is a prototype of non-transferable vouchers that households could redeem at local shops. It was written for an earlier version with a vendor role, so it would need changes before it fits the current contracts.
+- **Returning unspent money.** A recipient can report spending less than it received, and the app shows the difference, but the contract has no function to send it back.

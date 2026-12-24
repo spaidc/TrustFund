@@ -1,0 +1,79 @@
+{
+  "type": "expense_statement",
+  "preparedBy": "Local Red Cross Relief Unit",
+  "location": "Commune cultural centre, Quang Tri Province",
+  "statementDate": "2026-12-24",
+  "asset": "ETH",
+  "receivedAmount": "0.38",
+  "totalSpent": "0.38",
+  "exchangeRateNote": "Illustrative demo rate: 1 ETH = 80,000,000 VND",
+  "lineItems": [
+    {
+      "description": "Rice, 5 kg bag x 200",
+      "docType": "e_invoice",
+      "sellerName": "Demo Rice Trading Co., Ltd",
+      "sellerTaxId": "3200000020",
+      "invoiceSerial": "1C26TRA",
+      "invoiceNumber": "00000412",
+      "invoiceDate": "2026-12-24",
+      "amount": "0.22",
+      "amountVnd": 17600000,
+      "attachment": {
+        "cid": "proof-264379af890ae935",
+        "sha256": "0x264379af890ae9359dbb5d755dc74439dcac28678931035ca1cd56c478096154",
+        "name": "invoice-00000412.pdf"
+      }
+    },
+    {
+      "description": "Drinking water, 5 L bottle x 400",
+      "docType": "e_invoice",
+      "sellerName": "Demo Pure Water JSC",
+      "sellerTaxId": "3200000013",
+      "invoiceSerial": "1C26TPW",
+      "invoiceNumber": "00001093",
+      "invoiceDate": "2026-12-24",
+      "amount": "0.1",
+      "amountVnd": 8000000,
+      "attachment": {
+        "cid": "proof-f8de8734903397bb",
+        "sha256": "0xf8de8734903397bb10161a34776180cdeac8c357ae20e0ac02703d34dd70dbf7",
+        "name": "invoice-00001093.pdf"
+      }
+    },
+    {
+      "description": "Soap and first-aid pack x 200",
+      "docType": "e_invoice",
+      "sellerName": "Demo Medical Supplies Co., Ltd",
+      "sellerTaxId": "3110000033",
+      "invoiceSerial": "1C26TMS",
+      "invoiceNumber": "00000077",
+      "invoiceDate": "2026-12-24",
+      "amount": "0.045",
+      "amountVnd": 3600000,
+      "attachment": {
+        "cid": "proof-69bf25e53a9bc9c4",
+        "sha256": "0x69bf25e53a9bc9c488f029faa6d198a7e1f388e6b7ddb4795bfb8fa160a0e9dc",
+        "name": "invoice-00000077.pdf"
+      }
+    },
+    {
+      "description": "Boat hire to flooded hamlets, 2 days",
+      "docType": "receipt",
+      "sellerName": "Local boat owner (no e-invoice)",
+      "sellerTaxId": "",
+      "invoiceSerial": "",
+      "invoiceNumber": "R-01",
+      "invoiceDate": "2026-12-24",
+      "amount": "0.015",
+      "amountVnd": 1200000,
+      "attachment": {
+        "cid": "proof-d1ceb8b5fd734d16",
+        "sha256": "0xd1ceb8b5fd734d16ccb42d545a35986b26dfda5ef63540df5e6e79fad5643f90",
+        "name": "receipt-R-01.pdf"
+      }
+    }
+  ],
+  "beneficiariesReached": 200,
+  "unitLabel": "flood-affected households",
+  "notes": "Every household signed the handover list, which is kept at the commune office."
+}
