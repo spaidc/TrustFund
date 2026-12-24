@@ -12,8 +12,12 @@
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
     "seed:local": "hardhat run scripts/seed-demo.ts --network localhost",
     "fastforward:local": "hardhat run scripts/fast-forward.ts --network localhost",
-    "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia",
-    "verify:sepolia": "hardhat verify --network sepolia"
+    "sepolia:wallets": "node scripts/sepolia-wallets.mjs",
+    "sepolia:deploy": "hardhat run scripts/deploy.ts --network sepolia",
+    "sepolia:verify": "hardhat run scripts/sepolia-verify.ts --network sepolia",
+    "sepolia:demo": "hardhat run scripts/sepolia-demo.ts --network sepolia",
+    "sepolia:rehearse": "hardhat run scripts/sepolia-demo.ts --network localhost",
+    "sepolia:check": "node scripts/sepolia-check.mjs"
   },
   "dependencies": {
     "@openzeppelin/contracts": "^5.1.0"

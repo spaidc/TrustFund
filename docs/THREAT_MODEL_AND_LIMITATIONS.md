@@ -58,7 +58,7 @@ The last two rows are the oracle problem: a contract cannot observe the physical
 | **Both verifiers together** | Verify a fake recipient and accept its statements | Donors still vote on each payout and can flag | Off-chain collusion |
 | **Donor** | Flag repeatedly to block a payout | Bond and cooldown | Delay while a verifier decides |
 | **Late large donor** | Take over the vote | Weight is fixed at the goal; 35% cap | Splitting across wallets before the goal is reached |
-| **Admin** | Change roles alone | Locally, a 2-of-2 multisig with a time delay controls roles | See 4.6 for Sepolia |
+| **Admin** | Change roles alone | A 2-of-2 multisig with a time delay controls roles (60 s locally, 1 hour on Sepolia) | See 4.6 |
 
 ---
 
@@ -69,7 +69,7 @@ The last two rows are the oracle problem: a contract cannot observe the physical
 3. **Invoice authenticity is not automatic.** The app links to the tax authority portal but does not query it.
 4. **Amounts in VND are informational.** The contract only knows ETH or USDC. The exchange rate in a statement is what the recipient states.
 5. **Local document storage is centralized.** Without a Pinata key, files live on the document server. If it goes down, hashes stay on-chain but the files are unavailable.
-6. **Sepolia admin role.** The deploy script moves the admin role to the multisig only on the local chain. On other networks it stays with the deployer until `transferAdmin` is called.
+6. **One team holds every demo wallet.** On Sepolia the roles sit in separate wallets and the contract enforces the separation, but all the wallets belong to the project team. Real independence needs separate organisations.
 7. **Relayer.** The gasless relayer pays for others. It has no spending limits suitable for production.
 8. **No external audit.** The contracts have been tested but not audited. Do not use them with real money.
 

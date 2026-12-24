@@ -1,23 +1,24 @@
 import { ethers, network } from "hardhat";
 import * as fs from "fs";
 import * as path from "path";
-import * as crypto from "crypto";
+import {
+  STATEMENT_TYPES,
+  StoreFile,
+  StoredProof,
+  eip712Domain,
+  sha256Hex,
+  storeJson,
+  storeStatement,
+} from "./lib/documents";
 
 const STORAGE_DIR = path.resolve(__dirname, "../../storage/proofs");
 const SAMPLE_PROOF_DIR = path.resolve(__dirname, "../../docs/sample-proofs");
 const DAY = 24 * 60 * 60;
 
-// Illustrative rates, used only to show the VND amount printed on the sample invoices.
-const VND_PER_UNIT = { ETH: 80_000_000, USDC: 26_000 };
-
-interface StoredProof {
-  cid: string;
-  hash: string;
-}
-
-function storeProof(fileName: string, content: Buffer, mimeType: string): StoredProof {
+// Local seed: documents go to the folder that the document server reads.
+const store: StoreFile = async (fileName, content, mimeType) => {
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
-  const hash = "0x" + crypto.createHash("sha256").update(content).digest("hex");
+  const hash = sha256Hex(content);
   const cid = `proof-${hash.slice(2, 18)}`;
   fs.writeFileSync(path.join(STORAGE_DIR, `${cid}.bin`), content);
   fs.writeFileSync(
@@ -29,118 +30,9 @@ function storeProof(fileName: string, content: Buffer, mimeType: string): Stored
     )
   );
   return { cid, hash };
-}
-
-function storeStructuredProof(fileName: string, payload: unknown): StoredProof {
-  return storeProof(
-    fileName,
-    Buffer.from(JSON.stringify(payload, null, 2), "utf-8"),
-    "application/json"
-  );
-}
-
-/** Minimal one-page PDF, so every seeded invoice line has a real file to open and hash. */
-function buildPdf(lines: string[]): Buffer {
-  const esc = (s: string) => s.replace(/[\\()]/g, "\\$&");
-  const text = lines
-    .map((l, i) => `${i === 0 ? "" : "T* "}(${esc(l)}) Tj`)
-    .join("\n");
-  const stream = `BT /F1 12 Tf 18 TL 56 780 Td\n${text}\nET`;
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ];
-  let out = "%PDF-1.4\n";
-  const offsets = objects.map((body, i) => {
-    const at = out.length;
-    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
-    return at;
-  });
-  const xrefAt = out.length;
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
-  out += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
-  return Buffer.from(out, "latin1");
-}
-
-type Asset = "ETH" | "USDC";
-
-interface SeedInvoice {
-  description: string;
-  docType: "e_invoice" | "receipt";
-  sellerName: string;
-  // The seeded tax IDs all fail the official check digit, so none can belong to a real company.
-  sellerTaxId?: string;
-  invoiceSerial?: string;
-  invoiceNumber: string;
-  amount: string;
-}
-
-/** Builds a statement whose lines each carry a PDF; the file hashes sit inside the hashed JSON. */
-function storeStatement(
-  fileName: string,
-  asset: Asset,
-  invoiceDate: string,
-  buyer: string,
-  header: {
-    receivedAmount: string;
-    totalSpent: string;
-    location: string;
-    beneficiariesReached: number;
-    unitLabel: string;
-    notes: string;
-  },
-  invoices: SeedInvoice[]
-): StoredProof {
-  const lineItems = invoices.map((inv) => {
-    const amountVnd = Math.round(Number(inv.amount) * VND_PER_UNIT[asset]);
-    const pdf = buildPdf([
-      inv.docType === "e_invoice" ? "VAT INVOICE (HOA DON GTGT)" : "PAYMENT RECEIPT",
-      "SAMPLE FOR A COURSE DEMO - NOT A REAL TAX DOCUMENT",
-      "",
-      ...(inv.invoiceSerial ? [`Serial: ${inv.invoiceSerial}`] : []),
-      `Number: ${inv.invoiceNumber}`,
-      `Date: ${invoiceDate}`,
-      `Seller: ${inv.sellerName}`,
-      ...(inv.sellerTaxId ? [`Seller tax ID: ${inv.sellerTaxId}`] : []),
-      `Buyer: ${buyer}`,
-      "",
-      inv.description,
-      `Total: ${amountVnd.toLocaleString("en-US")} VND  (${inv.amount} ${asset})`,
-    ]);
-    const name = `${inv.docType === "e_invoice" ? "invoice" : "receipt"}-${inv.invoiceNumber}.pdf`;
-    const stored = storeProof(name, pdf, "application/pdf");
-    return {
-      description: inv.description,
-      docType: inv.docType,
-      sellerName: inv.sellerName,
-      sellerTaxId: inv.sellerTaxId ?? "",
-      invoiceSerial: inv.invoiceSerial ?? "",
-      invoiceNumber: inv.invoiceNumber,
-      invoiceDate,
-      amount: inv.amount,
-      amountVnd,
-      attachment: { cid: stored.cid, sha256: stored.hash, name },
-    };
-  });
-  return storeStructuredProof(fileName, {
-    type: "expense_statement",
-    preparedBy: buyer,
-    location: header.location,
-    statementDate: invoiceDate,
-    asset,
-    receivedAmount: header.receivedAmount,
-    totalSpent: header.totalSpent,
-    exchangeRateNote: `Illustrative demo rate: 1 ${asset} = ${VND_PER_UNIT[asset].toLocaleString("en-US")} VND`,
-    lineItems,
-    beneficiariesReached: header.beneficiariesReached,
-    unitLabel: header.unitLabel,
-    notes: header.notes,
-  });
-}
+};
+const storeStructuredProof = (fileName: string, payload: unknown) =>
+  storeJson(store, fileName, payload);
 
 async function main() {
   const chainId = String(network.config.chainId ?? 31337);
@@ -186,24 +78,8 @@ async function main() {
     const m = (await trustFund.getCampaignMilestones(campaignId))[milestoneId];
     const deadline = BigInt(((await ethers.provider.getBlock("latest"))?.timestamp ?? 0) + 3600);
     const signature = await recipient.signTypedData(
-      {
-        name: "TrustFund",
-        version: "4.0",
-        chainId: Number(chainId),
-        verifyingContract: deployment.address,
-      },
-      {
-        ExpenseStatement: [
-          { name: "campaignId", type: "uint256" },
-          { name: "milestoneId", type: "uint256" },
-          { name: "statementRound", type: "uint256" },
-          { name: "recipient", type: "address" },
-          { name: "disbursedAmount", type: "uint256" },
-          { name: "spentAmount", type: "uint256" },
-          { name: "statementHash", type: "bytes32" },
-          { name: "deadline", type: "uint256" },
-        ],
-      },
+      eip712Domain(Number(chainId), deployment.address),
+      STATEMENT_TYPES,
       {
         campaignId: BigInt(campaignId),
         milestoneId: BigInt(milestoneId),
@@ -271,7 +147,7 @@ async function main() {
   ];
   for (const r of recipients) {
     const { signer, category, ...kyc } = r;
-    const doc = storeStructuredProof(`kyc-${kyc.registrationNumber.toLowerCase()}.json`, {
+    const doc = await storeStructuredProof(`kyc-${kyc.registrationNumber.toLowerCase()}.json`, {
       type: "entity_kyc",
       ...kyc,
     });
@@ -282,7 +158,7 @@ async function main() {
     ).wait();
   }
 
-  const kycApplicant = storeStructuredProof("kyc-mekong-clinic-app.json", {
+  const kycApplicant = await storeStructuredProof("kyc-mekong-clinic-app.json", {
     type: "entity_kyc",
     orgName: "Mekong Rural Health Clinic",
     registrationNumber: "DEMO-MOH-882",
@@ -325,7 +201,7 @@ async function main() {
     const goal = c.milestones.reduce((sum, m) => sum + m.amount, 0n);
     const label = (v: bigint) =>
       isEth ? `${ethers.formatEther(v)} ETH` : `${ethers.formatUnits(v, 6)} USDC`;
-    const proposal = storeStructuredProof("campaign-proposal.json", {
+    const proposal = await storeStructuredProof("campaign-proposal.json", {
       type: "proposal",
       title: c.title,
       summary: c.summary,
@@ -364,7 +240,7 @@ async function main() {
   };
 
   const approve = async (id: number, checks: string[], notes: string) => {
-    const dd = storeStructuredProof(`campaign${id}-due-diligence.json`, {
+    const dd = await storeStructuredProof(`campaign${id}-due-diligence.json`, {
       type: "due_diligence",
       reviewedBy: "TrustFund Screening Committee",
       checks: checks.map((label) => ({ label, passed: true })),
@@ -422,7 +298,7 @@ async function main() {
       .donate(c1, "For the children at Ban X Primary School.", { value: eth("0.4") })
   ).wait();
 
-  const estimate1 = storeStructuredProof("campaign1-m1-estimate.json", {
+  const estimate1 = await storeStructuredProof("campaign1-m1-estimate.json", {
     type: "estimate",
     estimateNumber: "EST-2026-001",
     recipient: "Local Red Cross Relief Unit",
@@ -445,7 +321,8 @@ async function main() {
   await (await trustFund.connect(donor1).voteMilestone(c1, 0, true)).wait();
   await (await trustFund.connect(organizer).releaseMilestoneFunds(c1, 0)).wait();
 
-  const statement1 = storeStatement(
+  const statement1 = await storeStatement(
+    store,
     "campaign1-m1-statement.json",
     "ETH",
     today,
@@ -510,7 +387,7 @@ async function main() {
   fs.writeFileSync(path.join(SAMPLE_PROOF_DIR, "milestone1-statement-original.json"), statementText);
   fs.writeFileSync(path.join(SAMPLE_PROOF_DIR, "milestone1-statement-TAMPERED.json"), tampered);
 
-  const estimate2 = storeStructuredProof("campaign1-m2-estimate.json", {
+  const estimate2 = await storeStructuredProof("campaign1-m2-estimate.json", {
     type: "estimate",
     estimateNumber: "EST-2026-002",
     recipient: "Ban X Primary School Board",
@@ -713,7 +590,7 @@ async function main() {
   await donateUsdc(donor1, c6, "900", "Hot lunches matter.");
   await donateUsdc(donor2, c6, "600", "Good luck to the school!");
 
-  const estimate6 = storeStructuredProof("campaign6-m1-estimate.json", {
+  const estimate6 = await storeStructuredProof("campaign6-m1-estimate.json", {
     type: "estimate",
     estimateNumber: "EST-2026-006",
     recipient: "Ban X Primary School Board",
@@ -734,7 +611,8 @@ async function main() {
   await (await trustFund.connect(donor1).voteMilestone(c6, 0, true)).wait();
   await (await trustFund.connect(organizer).releaseMilestoneFunds(c6, 0)).wait();
 
-  const statement6 = storeStatement(
+  const statement6 = await storeStatement(
+    store,
     "campaign6-m1-statement.json",
     "USDC",
     today,

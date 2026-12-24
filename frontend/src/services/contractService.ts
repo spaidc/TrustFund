@@ -68,7 +68,7 @@ type DeploymentMap = Record<
 >;
 
 const deployments = deploymentsData as DeploymentMap;
-const LOG_CHUNK_SIZE = 5000;
+const LOG_CHUNK_SIZE = 40_000;
 
 export function getContractAddress(chainId: number): string | null {
   return deployments[String(chainId)]?.address || null;

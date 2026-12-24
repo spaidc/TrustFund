@@ -15,7 +15,12 @@ const PROFILES_PATH = path.resolve(__dirname, "../storage/profiles.json");
 const FRONTEND_ABI_DIR = path.resolve(__dirname, "../frontend/src/abi");
 
 const PORT = Number(process.env.PROOF_SERVER_PORT || 4000);
-const RPC_URL = process.env.INDEXER_RPC_URL || "http://127.0.0.1:8545";
+// The app can be open on the local chain or on Sepolia, so each chain has its own endpoint.
+const RPC_URLS = {
+  31337: process.env.INDEXER_RPC_URL || "http://127.0.0.1:8545",
+  11155111: process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com",
+};
+const LOG_CHUNK_BLOCKS = 40_000; // public endpoints limit the block range of one log query
 const PINATA_JWT = process.env.PINATA_JWT || "";
 const PINATA_GATEWAY = (
   process.env.PINATA_GATEWAY || "https://gateway.pinata.cloud/ipfs"
@@ -266,19 +271,21 @@ function loadAbi(name) {
   return JSON.parse(fs.readFileSync(p, "utf-8")).abi;
 }
 
-let indexState = {
-  chainId: "31337",
-  contractAddress: "",
-  lastIndexedBlock: -1,
-  events: [],
-};
-
+/** One index per chain ID. */
+let indexStates = {};
 if (fs.existsSync(INDEX_CACHE_PATH)) {
   try {
-    indexState = JSON.parse(fs.readFileSync(INDEX_CACHE_PATH, "utf-8"));
+    const saved = JSON.parse(fs.readFileSync(INDEX_CACHE_PATH, "utf-8"));
+    if (!saved.events) indexStates = saved; // older versions cached a single chain
   } catch {
     // start fresh
   }
+}
+
+function getProvider(chainId) {
+  const url = RPC_URLS[chainId];
+  if (!url) throw new Error(`No RPC endpoint configured for chainId ${chainId}`);
+  return new ethers.JsonRpcProvider(url, Number(chainId), { staticNetwork: true });
 }
 
 // =============================================================================
@@ -299,37 +306,36 @@ function saveProfiles() {
 }
 
 // Requests share one sync at a time, so the same logs are never appended twice.
-let syncInFlight = null;
-function syncEventIndex(chainId = "31337") {
-  if (!syncInFlight) {
-    syncInFlight = runEventSync(chainId).finally(() => {
-      syncInFlight = null;
-    });
+const syncsInFlight = new Map();
+function syncEventIndex(chainId) {
+  if (!syncsInFlight.has(chainId)) {
+    const sync = runEventSync(chainId).finally(() => syncsInFlight.delete(chainId));
+    syncsInFlight.set(chainId, sync);
   }
-  return syncInFlight;
+  return syncsInFlight.get(chainId);
 }
 
 async function runEventSync(chainId) {
   const dep = loadDeployment(chainId);
   const abi = loadAbi("TrustFund");
-  if (!dep?.address || !abi) return indexState;
+  if (!dep?.address || !abi) throw new Error(`No deployment found for chainId ${chainId}`);
 
-  const provider = new ethers.JsonRpcProvider(RPC_URL);
+  const provider = getProvider(chainId);
+  let indexState = indexStates[chainId];
 
   // Drop the cache if it belongs to another chain. A restarted local node gives the contract the
   // same address and block numbers, so only the block hash tells the old chain from the new one.
   const lastBlock =
-    indexState.lastIndexedBlock >= 0 && indexState.lastIndexedBlockHash
+    indexState?.lastIndexedBlockHash
       ? await provider.getBlock(indexState.lastIndexedBlock)
       : null;
   if (
-    indexState.chainId !== String(chainId) ||
-    indexState.contractAddress.toLowerCase() !== dep.address.toLowerCase() ||
     !lastBlock ||
+    indexState.contractAddress.toLowerCase() !== dep.address.toLowerCase() ||
     lastBlock.hash !== indexState.lastIndexedBlockHash
   ) {
     indexState = {
-      chainId: String(chainId),
+      chainId,
       contractAddress: dep.address,
       lastIndexedBlock: (dep.deployBlock ?? 0) - 1,
       lastIndexedBlockHash: "",
@@ -343,11 +349,11 @@ async function runEventSync(chainId) {
   if (fromBlock > latestBlock) return indexState;
 
   const iface = new ethers.Interface(abi);
-  const logs = await provider.getLogs({
-    address: dep.address,
-    fromBlock,
-    toBlock: latestBlock,
-  });
+  const logs = [];
+  for (let start = fromBlock; start <= latestBlock; start += LOG_CHUNK_BLOCKS) {
+    const toBlock = Math.min(latestBlock, start + LOG_CHUNK_BLOCKS - 1);
+    logs.push(...(await provider.getLogs({ address: dep.address, fromBlock: start, toBlock })));
+  }
 
   const blockTsCache = new Map();
   const getTs = async (bn) => {
@@ -358,6 +364,8 @@ async function runEventSync(chainId) {
     return ts;
   };
 
+  // Collected first, so a request that fails halfway leaves the index unchanged
+  const newEvents = [];
   for (const log of logs) {
     let parsed;
     try {
@@ -373,7 +381,7 @@ async function runEventSync(chainId) {
     });
     const timestamp =
       argsObj.timestamp !== undefined ? Number(argsObj.timestamp) : await getTs(log.blockNumber);
-    indexState.events.push({
+    newEvents.push({
       id: `${log.transactionHash}-${log.index}`,
       eventName: parsed.name,
       campaignId: argsObj.campaignId !== undefined ? Number(argsObj.campaignId) : 0,
@@ -384,9 +392,11 @@ async function runEventSync(chainId) {
     });
   }
 
+  indexState.events.push(...newEvents);
   indexState.lastIndexedBlock = latestBlock;
   indexState.lastIndexedBlockHash = latest.hash;
-  fs.writeFileSync(INDEX_CACHE_PATH, JSON.stringify(indexState, null, 2));
+  indexStates[chainId] = indexState;
+  fs.writeFileSync(INDEX_CACHE_PATH, JSON.stringify(indexStates, null, 2));
   return indexState;
 }
 
@@ -399,7 +409,7 @@ async function handleMetaTxRelay(parsed) {
   const dep = loadDeployment(chainId);
   if (!dep?.address) throw new Error(`No deployment found for chainId ${chainId}`);
 
-  const provider = new ethers.JsonRpcProvider(RPC_URL);
+  const provider = getProvider(chainId);
   let relayer;
   if (process.env.RELAYER_PRIVATE_KEY) {
     relayer = new ethers.Wallet(process.env.RELAYER_PRIVATE_KEY, provider);
@@ -463,7 +473,7 @@ const server = http.createServer(async (req, res) => {
       requireUploadAuth: REQUIRE_UPLOAD_AUTH,
       schemaValidation: true,
       indexerEnabled: true,
-      gaslessRelayerEnabled: Boolean(process.env.RELAYER_PRIVATE_KEY) || RPC_URL.includes("127.0.0.1"),
+      gaslessRelayerEnabled: Boolean(process.env.RELAYER_PRIVATE_KEY) || RPC_URLS[31337].includes("127.0.0.1"),
       storageDir: STORAGE_DIR,
     });
   }
@@ -655,7 +665,7 @@ const server = http.createServer(async (req, res) => {
     if (fs.existsSync(binPath)) {
       let mimeType = "application/octet-stream";
       let fileName = safeId;
-      let storageMode = cid.startsWith("Qm") || cid.startsWith("bafy")
+      let storageMode = cid.startsWith("Qm") || cid.startsWith("baf")
         ? "pinata-ipfs"
         : "local-shared-store";
       let uploadedBy = "seed-script";
@@ -685,7 +695,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (cid.startsWith("Qm") || cid.startsWith("bafy")) {
+    if (cid.startsWith("Qm") || cid.startsWith("baf")) {
       try {
         const upstream = await fetch(`${PINATA_GATEWAY}/${cid}`);
         if (upstream.ok) {
@@ -717,6 +727,6 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`  Storage Mode:       ${PINATA_JWT ? "Pinata IPFS + Local Cache" : "Local Shared Store (Centralized Demo)"}`);
   console.log(`  Upload Auth:        ${REQUIRE_UPLOAD_AUTH ? "EIP-191 Wallet Signature REQUIRED" : "Disabled"}`);
   console.log(`  Schema Validation:  Strict (proposal, due_diligence, estimate, expense_statement, entity_kyc)`);
-  console.log(`  Event Indexer:      GET /api/indexer/events (RPC: ${RPC_URL})`);
+  console.log(`  Event Indexer:      GET /api/indexer/events (local: ${RPC_URLS[31337]}, Sepolia: ${RPC_URLS[11155111]})`);
   console.log(`  Gasless Relayer:    POST /api/relay/meta-tx`);
 });

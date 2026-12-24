@@ -13,9 +13,9 @@
     "contracts:deploy:local": "npm --prefix contracts run deploy:local",
     "contracts:seed:local": "npm --prefix contracts run seed:local",
     "contracts:fastforward:local": "npm --prefix contracts run fastforward:local",
-    "contracts:deploy:sepolia": "npm --prefix contracts run deploy:sepolia",
     "proofs:server": "node server/proof-server.mjs",
     "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:sepolia": "npm --prefix frontend run dev:sepolia",
     "frontend:build": "npm --prefix frontend run build"
   }
 }

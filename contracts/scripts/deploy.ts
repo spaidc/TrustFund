@@ -1,6 +1,8 @@
 import { ethers, network, artifacts } from "hardhat";
 import * as fs from "fs";
 import * as path from "path";
+import type { TransactionRequest } from "ethers";
+import { broadcast, isLocal, waitForReceipt } from "./lib/tx";
 
 async function main() {
   const signers = await ethers.getSigners();
@@ -12,99 +14,72 @@ async function main() {
   console.log(`Deployer: ${deployer.address}`);
   console.log("====================================================");
 
-  // 1. Deploy RecipientRegistry
-  const RegistryFactory = await ethers.getContractFactory("RecipientRegistry");
-  const registry = await RegistryFactory.deploy();
-  await registry.waitForDeployment();
-  const registryAddress = await registry.getAddress();
+  if (signers.length < 10) {
+    throw new Error("Ten accounts are needed so that no wallet holds two conflicting roles.");
+  }
+  const coAdmin = signers[9];
 
-  // 2. Deploy TrustFundLib (external library for bytecode modularity)
-  const LibFactory = await ethers.getContractFactory("TrustFundLib");
-  const trustFundLib = await LibFactory.deploy();
-  await trustFundLib.waitForDeployment();
-  const libraryAddress = await trustFundLib.getAddress();
+  const send = async (what: string, build: () => Promise<TransactionRequest>) => {
+    const receipt = await waitForReceipt(await broadcast(deployer, what, build));
+    console.log(`  ${what}`);
+    return receipt;
+  };
+  const deploy = async (
+    name: string,
+    args: unknown[] = [],
+    libraries: Record<string, string> = {}
+  ) => {
+    const factory = await ethers.getContractFactory(name, { libraries });
+    const receipt = await send(`Deployed ${name}`, () => factory.getDeployTransaction(...args));
+    return { address: receipt.contractAddress as string, receipt };
+  };
 
-  // 3. Deploy TrustFund linked to TrustFundLib + RecipientRegistry
-  const TrustFundFactory = await ethers.getContractFactory("TrustFund", {
-    libraries: { TrustFundLib: libraryAddress },
+  // 1. Contracts. TrustFund links the external TrustFundLib to stay under the bytecode size limit.
+  const { address: registryAddress } = await deploy("RecipientRegistry");
+  const { address: libraryAddress } = await deploy("TrustFundLib");
+  const { address: charityAddress, receipt } = await deploy("TrustFund", [registryAddress], {
+    TrustFundLib: libraryAddress,
   });
-  const trustFund = await TrustFundFactory.deploy(registryAddress);
-  await trustFund.waitForDeployment();
-  const charityAddress = await trustFund.getAddress();
+  const deployBlock = receipt.blockNumber;
 
-  const deployTx = trustFund.deploymentTransaction();
-  const receipt = deployTx ? await deployTx.wait() : null;
-  const deployBlock = receipt ? Number(receipt.blockNumber) : 0;
+  // 2. Test stablecoin, unless a real token address is configured
+  const usdcAddress =
+    (process.env.USDC_ADDRESS || "").trim() || (await deploy("MockUSDC")).address;
 
-  // 4. Deploy MockUSDC (or use configured USDC_ADDRESS on testnet)
-  let usdcAddress = (process.env.USDC_ADDRESS || "").trim();
-  if (!usdcAddress) {
-    const MockUSDCFactory = await ethers.getContractFactory("MockUSDC");
-    const mockUsdc = await MockUSDCFactory.deploy();
-    await mockUsdc.waitForDeployment();
-    usdcAddress = await mockUsdc.getAddress();
-  }
+  // 3. Admin: 2-of-2 multisig with a time delay
+  const minDelay = isLocal ? 60 : 3600;
+  const { address: timelockAddress } = await deploy("GovernanceMultisigTimelock", [
+    [deployer.address, coAdmin.address],
+    2,
+    minDelay,
+  ]);
 
-  // 5. Deploy GovernanceMultisigTimelock
-  let owners: string[];
-  let threshold: number;
-  let minDelay: number;
+  // 4. Authorize TrustFund, allow USDC (minimum 1.00 USDC) and separate the roles.
+  // The contract enforces the split: whoever KYC-verified a recipient cannot endorse that
+  // recipient's estimate or review its expense statement.
+  // - #9 Compliance Co-Admin: recipient KYC, Multisig #2
+  // - #0 Platform Admin: campaign approval, estimate & statement review, disputes, pause, Multisig #1
+  const registry = await ethers.getContractAt("RecipientRegistry", registryAddress);
+  await send("Authorized TrustFund", () =>
+    registry.setProtocolContract.populateTransaction(charityAddress)
+  );
+  await send("Allowed USDC", () =>
+    registry.setAllowedToken.populateTransaction(usdcAddress, true, 1_000_000n)
+  );
+  await send("Granted recipient KYC to #9", () =>
+    registry.addEntityVerifier.populateTransaction(coAdmin.address)
+  );
+  await send("Removed recipient KYC from #0", () =>
+    registry.removeEntityVerifier.populateTransaction(deployer.address)
+  );
+  await send("Handed the admin role to the multisig", () =>
+    registry.transferAdmin.populateTransaction(timelockAddress)
+  );
 
-  if (chainId === 31337 && signers.length >= 10) {
-    owners = [signers[0].address, signers[9].address];
-    threshold = 2;
-    minDelay = 60;
-  } else {
-    const envOwners = (process.env.GOVERNANCE_OWNERS || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    owners = envOwners.length > 0 ? envOwners : [deployer.address];
-    threshold = Math.min(
-      owners.length,
-      Math.max(1, Number(process.env.GOVERNANCE_THRESHOLD || (owners.length >= 2 ? 2 : 1)))
-    );
-    minDelay = Math.max(60, Number(process.env.GOVERNANCE_MIN_DELAY || 3600));
-  }
-
-  const TimelockFactory = await ethers.getContractFactory("GovernanceMultisigTimelock");
-  const timelock = await TimelockFactory.deploy(owners, threshold, minDelay);
-  await timelock.waitForDeployment();
-  const timelockAddress = await timelock.getAddress();
-
-  // 6. Authorize TrustFund, whitelist USDC (min 1.00 USDC = 1e6), & configure separated roles
-  await (await registry.setProtocolContract(charityAddress)).wait();
-  await (await registry.setAllowedToken(usdcAddress, true, 1_000_000n)).wait();
-
-  if (chainId === 31337 && signers.length >= 10) {
-    const coAdmin = signers[9];
-
-    // Four-eyes separation, enforced on-chain: whoever KYC-verified a recipient cannot
-    // endorse that recipient's estimate or review its expense statement.
-    // - #9 Compliance Co-Admin: recipient KYC, Multisig #2
-    // - #0 Platform Admin: campaign approval, estimate & statement review, disputes, pause, Multisig #1
-    await (await registry.addEntityVerifier(coAdmin.address)).wait();
-    await (await registry.removeEntityVerifier(deployer.address)).wait();
-    await (await registry.transferAdmin(timelockAddress)).wait();
-
-    console.log("Configured role separation on local network:");
-    console.log(`  Platform Admin      (#0): ${deployer.address} (Campaign & Statement Verifier, Pauser, Multisig #1)`);
-    console.log(`  Compliance Co-Admin (#9): ${coAdmin.address} (Recipient KYC, Multisig #2)`);
-    console.log(`  Admin (2/2 Multisig+TL):  ${timelockAddress} (delay=${minDelay}s)`);
-  } else {
-    const kycVerifier = (process.env.ENTITY_VERIFIER_ADDRESS || "").trim();
-    if (kycVerifier && kycVerifier.toLowerCase() !== deployer.address.toLowerCase()) {
-      await (await registry.addEntityVerifier(kycVerifier)).wait();
-      await (await registry.removeEntityVerifier(deployer.address)).wait();
-      console.log(`Recipient KYC role -> ${kycVerifier}; deployer keeps campaign & statement review.`);
-    } else {
-      console.warn(
-        "WARNING: ENTITY_VERIFIER_ADDRESS is not set. The deployer holds every role, so the contract " +
-          "will reject its approvals for any recipient it KYC-verified (SameAttestorNotAllowed)."
-      );
-    }
-  }
-
+  console.log("Roles:");
+  console.log(`  Platform Admin      (#0): ${deployer.address} (Campaign & Statement Verifier, Pauser, Multisig #1)`);
+  console.log(`  Compliance Co-Admin (#9): ${coAdmin.address} (Recipient KYC, Multisig #2)`);
+  console.log(`  Admin (2/2 Multisig+TL):  ${timelockAddress} (delay=${minDelay}s)`);
   console.log(`RecipientRegistry  deployed at: ${registryAddress}`);
   console.log(`TrustFundLib       deployed at: ${libraryAddress}`);
   console.log(`TrustFund          deployed at: ${charityAddress}`);
@@ -176,7 +151,7 @@ async function main() {
     usdcAddress,
     networkName: network.name,
     deployedAt: new Date().toISOString(),
-    deployTxHash: deployTx ? deployTx.hash : "",
+    deployTxHash: receipt.hash,
     deployBlock,
   };
 

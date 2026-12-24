@@ -4,8 +4,10 @@ import * as dotenv from "dotenv";
 
 dotenv.config();
 
-const SEPOLIA_RPC_URL = process.env.SEPOLIA_RPC_URL || "";
-const DEPLOYER_PRIVATE_KEY = process.env.DEPLOYER_PRIVATE_KEY || "";
+const SEPOLIA_RPC_URL =
+  process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
+// Testnet-only wallets, created by `npm run sepolia:wallets`.
+const SEPOLIA_MNEMONIC = process.env.SEPOLIA_MNEMONIC || "";
 const ETHERSCAN_API_KEY = process.env.ETHERSCAN_API_KEY || "";
 const REPORT_GAS = process.env.REPORT_GAS === "true";
 
@@ -29,11 +31,11 @@ const config: HardhatUserConfig = {
       url: "http://127.0.0.1:8545",
       chainId: 31337,
     },
-    ...(SEPOLIA_RPC_URL && DEPLOYER_PRIVATE_KEY
+    ...(SEPOLIA_MNEMONIC
       ? {
           sepolia: {
             url: SEPOLIA_RPC_URL,
-            accounts: [DEPLOYER_PRIVATE_KEY],
+            accounts: { mnemonic: SEPOLIA_MNEMONIC, count: 20 },
             chainId: 11155111,
           },
         }
@@ -45,7 +47,11 @@ const config: HardhatUserConfig = {
     showMethodSig: true,
   },
   etherscan: {
+    enabled: Boolean(ETHERSCAN_API_KEY),
     apiKey: ETHERSCAN_API_KEY,
+  },
+  sourcify: {
+    enabled: true,
   },
   paths: {
     sources: "./contracts",

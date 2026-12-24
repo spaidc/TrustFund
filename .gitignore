@@ -26,6 +26,7 @@ storage/proofs/*
 !storage/proofs/.gitkeep
 storage/index-cache.json
 storage/profiles.json
+storage/sepolia-rehearsal/
 
 # OS & IDE
 .DS_Store

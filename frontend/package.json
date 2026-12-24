@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:sepolia": "vite --mode sepolia",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

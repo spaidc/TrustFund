@@ -32,17 +32,31 @@ export async function computeFileSha256(file: File): Promise<string> {
   return computeBufferSha256(buffer);
 }
 
+const IPFS_GATEWAYS = ["https://gateway.pinata.cloud/ipfs/", "https://ipfs.io/ipfs/"];
+
+const isIpfsCid = (cid: string): boolean => cid.startsWith("Qm") || cid.startsWith("baf");
+
+/** Public IPFS link when the document is on IPFS, otherwise the local document server. */
 export function getProofUrl(cid: string): string | null {
   if (!cid) return null;
-  return `/api/proofs/${encodeURIComponent(cid)}`;
+  return isIpfsCid(cid) ? IPFS_GATEWAYS[0] + cid : `/api/proofs/${encodeURIComponent(cid)}`;
 }
 
-export function getIpfsGatewayUrl(cid: string): string | null {
-  if (!cid) return null;
-  if (cid.startsWith("Qm") || cid.startsWith("bafy")) {
-    return `https://gateway.pinata.cloud/ipfs/${cid}`;
+/** Asks the document server first, then public IPFS gateways, so IPFS documents open without it. */
+async function fetchProof(cid: string): Promise<Response> {
+  const urls = [`/api/proofs/${encodeURIComponent(cid)}`];
+  if (isIpfsCid(cid)) urls.push(...IPFS_GATEWAYS.map((gateway) => gateway + cid));
+  let failure = "document server unreachable";
+  for (const url of urls) {
+    try {
+      const res = await fetch(url);
+      if (res.ok && !res.headers.get("content-type")?.includes("text/html")) return res;
+      failure = `HTTP ${res.status}`;
+    } catch {
+      // try the next source
+    }
   }
-  return getProofUrl(cid);
+  throw new Error(`Could not retrieve proof (${failure})`);
 }
 
 export function isPinataConfigured(): boolean {
@@ -193,8 +207,7 @@ export async function fetchProofJson<T = Record<string, unknown>>(
     return proofJsonCache.get(cid) as T;
   }
   try {
-    const res = await fetch(`/api/proofs/${encodeURIComponent(cid)}`);
-    if (!res.ok) return null;
+    const res = await fetchProof(cid);
     const text = await res.text();
     const parsed = JSON.parse(text) as T;
     proofJsonCache.set(cid, parsed);
@@ -214,14 +227,11 @@ export async function fetchAndHashProof(cid: string): Promise<{
   storageMode: "pinata-ipfs" | "local-shared-store";
   uploadedBy?: string;
 }> {
-  const res = await fetch(`/api/proofs/${encodeURIComponent(cid)}`);
-  if (!res.ok) {
-    throw new Error(`Could not retrieve proof (${res.status})`);
-  }
+  const res = await fetchProof(cid);
   const contentType = res.headers.get("content-type") || "application/octet-stream";
   const rawMode = res.headers.get("x-proof-storage-mode");
   const storageMode: "pinata-ipfs" | "local-shared-store" =
-    rawMode === "pinata-ipfs" || cid.startsWith("Qm") || cid.startsWith("bafy")
+    rawMode === "pinata-ipfs" || isIpfsCid(cid)
       ? "pinata-ipfs"
       : "local-shared-store";
   const uploadedBy = res.headers.get("x-proof-uploaded-by") || undefined;

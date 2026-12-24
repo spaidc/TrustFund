@@ -26,37 +26,35 @@ The Recipient KYC Verifier is account #9. `npm run contracts:node` prints its ke
 
 ---
 
-## 2. Deploying to Sepolia
+## 2. Running on Sepolia
 
-1. Copy `contracts/.env.example` to `contracts/.env` and fill in:
-   - `SEPOLIA_RPC_URL` (free from Alchemy or Infura)
-   - `DEPLOYER_PRIVATE_KEY` (a new testnet-only wallet with Sepolia ETH)
-   - `ENTITY_VERIFIER_ADDRESS` (**a second wallet**, which verifies recipients)
-   - `ETHERSCAN_API_KEY` (free from etherscan.io)
+The scripts deploy the contracts, run one complete campaign and write the evidence to [sepolia/](sepolia/). Run the commands inside `contracts/`.
 
-   The two wallets must differ. The contract does not let the wallet that verified a recipient approve that recipient's estimates or statements. If `ENTITY_VERIFIER_ADDRESS` is missing, the deploy script prints a warning and the deployer holds every role, so statements for recipients it verifies cannot be reviewed.
-
-2. Deploy. This also updates `frontend/src/abi/deployments.json` for chain ID `11155111`:
+1. **Create the wallets.** This writes a new testnet-only recovery phrase to `contracts/.env`, which git ignores, and prints one address per role:
    ```bash
-   npm run contracts:deploy:sepolia
+   npm run sepolia:wallets
    ```
-3. Verify the source code on Etherscan:
+2. **Get test ETH** for wallet `#0` from a faucet. 0.02 ETH is plenty at normal testnet prices: the whole run uses about 20 million gas. Wallet `#0` pays for the deployment and sends gas money to the other wallets.
+3. **Add the keys** to `contracts/.env` (see `contracts/.env.example`): `PINATA_JWT` for IPFS and, optionally, `ETHERSCAN_API_KEY` for source code verification.
+4. **Deploy, verify and run:**
    ```bash
-   cd contracts
-   npx hardhat verify --network sepolia <RECIPIENT_REGISTRY_ADDRESS>
-   npx hardhat verify --network sepolia <TRUSTFUND_ADDRESS> <RECIPIENT_REGISTRY_ADDRESS>
+   npm run sepolia:deploy
+   npm run sepolia:verify
+   npm run sepolia:demo
    ```
-   The deploy script prints both addresses.
-4. To store documents on IPFS, give the document server a Pinata key before starting it (PowerShell):
-   ```powershell
-   $env:PINATA_JWT="your-key"; npm run proofs:server
+   `sepolia:demo` saves its progress after every transaction. If it stops, run it again and it continues. To try the same steps without test ETH, start the local node, deploy locally and run `npm run sepolia:rehearse`.
+5. **Check the result.** This compares every document in the repository, on IPFS and on-chain. It needs no key, so anyone can run it:
+   ```bash
+   npm run sepolia:check
    ```
-   Keep this key on the server. Do not put it in `frontend/.env`: anything the web app reads from there is visible to every visitor.
-5. Switch MetaMask to Sepolia and open `http://localhost:5173`. Transaction hashes now link to Sepolia Etherscan.
+6. **Open the app on Sepolia data** (from the project root). It is read-only without MetaMask, and it reads documents from IPFS, so no local blockchain or document server is needed:
+   ```bash
+   npm run frontend:sepolia
+   ```
 
-On Sepolia the admin role stays with the deployer; the 2-of-2 multisig takes over automatically only on the local chain.
+The recipients sign their consent and statements, and a relayer wallet (`#12`) pays their gas. To use **File without gas** in the app on Sepolia, start the document server with `RELAYER_PRIVATE_KEY` set to a funded testnet wallet.
 
-The seed script is for the local chain only. On Sepolia, create a campaign through the app.
+Keep `PINATA_JWT` on the server side. Do not put it in `frontend/.env`: anything the web app reads from there is visible to every visitor.
 
 ---
 
