@@ -22,9 +22,8 @@ const RPC_URLS = {
 };
 const LOG_CHUNK_BLOCKS = 40_000; // public endpoints limit the block range of one log query
 const PINATA_JWT = process.env.PINATA_JWT || "";
-const PINATA_GATEWAY = (
-  process.env.PINATA_GATEWAY || "https://gateway.pinata.cloud/ipfs"
-).replace(/\/$/, "");
+// Pinata's own public gateway refuses PDF files
+const IPFS_GATEWAY = (process.env.IPFS_GATEWAY || "https://ipfs.filebase.io/ipfs").replace(/\/$/, "");
 const REQUIRE_UPLOAD_AUTH = process.env.REQUIRE_UPLOAD_AUTH !== "false";
 const MAX_AUTH_SKEW_SECONDS = 300; // 5 minutes replay window
 
@@ -697,7 +696,7 @@ const server = http.createServer(async (req, res) => {
 
     if (cid.startsWith("Qm") || cid.startsWith("baf")) {
       try {
-        const upstream = await fetch(`${PINATA_GATEWAY}/${cid}`);
+        const upstream = await fetch(`${IPFS_GATEWAY}/${cid}`);
         if (upstream.ok) {
           const arr = Buffer.from(await upstream.arrayBuffer());
           res.writeHead(

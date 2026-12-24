@@ -1,0 +1,10 @@
+{
+  "type": "entity_kyc",
+  "orgName": "Ban X Primary School Board (Demo)",
+  "registrationNumber": "DEMO-EDU-108",
+  "jurisdiction": "Quang Tri Province, Vietnam",
+  "verifiedDocuments": [
+    "Sample establishment decision",
+    "Sample principal appointment"
+  ]
+}

@@ -71,7 +71,9 @@ The last two rows are the oracle problem: a contract cannot observe the physical
 5. **Local document storage is centralized.** Without a Pinata key, files live on the document server. If it goes down, hashes stay on-chain but the files are unavailable.
 6. **One team holds every demo wallet.** On Sepolia the roles sit in separate wallets and the contract enforces the separation, but all the wallets belong to the project team. Real independence needs separate organisations.
 7. **Relayer.** The gasless relayer pays for others. It has no spending limits suitable for production.
-8. **No external audit.** The contracts have been tested but not audited. Do not use them with real money.
+8. **Gas cost.** A first USDC donation used 2.4 million gas on Sepolia, which already charges more for new storage (EIP-8037). Small donations need a layer-2 network.
+9. **Public IPFS access depends on gateways.** The hashes and CIDs stay valid, but some public gateways refuse PDF files or limit traffic. Copies of the Sepolia documents are in this repository.
+10. **No external audit.** The contracts have been tested but not audited. Do not use them with real money.
 
 ---
 

@@ -32,7 +32,8 @@ export async function computeFileSha256(file: File): Promise<string> {
   return computeBufferSha256(buffer);
 }
 
-const IPFS_GATEWAYS = ["https://gateway.pinata.cloud/ipfs/", "https://ipfs.io/ipfs/"];
+// Pinata's public gateway refuses PDF files, so it is only the fallback
+const IPFS_GATEWAYS = ["https://ipfs.filebase.io/ipfs/", "https://gateway.pinata.cloud/ipfs/"];
 
 const isIpfsCid = (cid: string): boolean => cid.startsWith("Qm") || cid.startsWith("baf");
 

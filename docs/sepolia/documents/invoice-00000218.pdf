@@ -1,0 +1,44 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 432 >>
+stream
+BT /F1 12 Tf 18 TL 56 780 Td
+(VAT INVOICE \(HOA DON GTGT\)) Tj
+T* (SAMPLE FOR A COURSE DEMO - NOT A REAL TAX DOCUMENT) Tj
+T* () Tj
+T* (Serial: 1C26TSF) Tj
+T* (Number: 00000218) Tj
+T* (Date: 2026-12-24) Tj
+T* (Seller: Demo School Furniture Co., Ltd) Tj
+T* (Seller tax ID: 3110000033) Tj
+T* (Buyer: Ban X Primary School Board \(Demo\)) Tj
+T* () Tj
+T* (Two-seat desk and bench set x 20) Tj
+T* (Total: 4,680,000 VND  \(180 USDC\)) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000724 00000 n 
+trailer << /Size 6 /Root 1 0 R >>
+startxref
+794
+%%EOF

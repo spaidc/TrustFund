@@ -1,0 +1,28 @@
+{
+  "type": "estimate",
+  "estimateNumber": "EST-SEP-002",
+  "recipient": "Ban X Primary School Board (Demo)",
+  "asset": "USDC",
+  "requestedAmount": "600",
+  "plannedAmount": "600",
+  "lineItems": [
+    {
+      "description": "Galvanised roofing sheet (m2)",
+      "qty": 180,
+      "unitPrice": "2",
+      "subtotal": "360"
+    },
+    {
+      "description": "Two-seat desk and bench set",
+      "qty": 20,
+      "unitPrice": "9",
+      "subtotal": "180"
+    },
+    {
+      "description": "Installation labour",
+      "qty": 1,
+      "unitPrice": "60",
+      "subtotal": "60"
+    }
+  ]
+}

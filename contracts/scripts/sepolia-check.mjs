@@ -13,7 +13,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const read = (p) => JSON.parse(fs.readFileSync(path.join(repo, p), "utf-8"));
 const evidence = read("docs/sepolia/evidence.json");
 const RPC = process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
-const GATEWAYS = ["https://gateway.pinata.cloud/ipfs/", "https://ipfs.io/ipfs/", "https://dweb.link/ipfs/"];
+const GATEWAYS = ["https://ipfs.filebase.io/ipfs/", "https://gateway.pinata.cloud/ipfs/", "https://ipfs.io/ipfs/"];
 const sha256 = (b) => "0x" + crypto.createHash("sha256").update(b).digest("hex");
 
 let failed = 0;

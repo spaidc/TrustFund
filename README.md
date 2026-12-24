@@ -26,6 +26,20 @@ The blockchain proves how much was paid, to whom and when, and that a filed docu
 
 ---
 
+## See it on a public blockchain
+
+A complete campaign ran on the Sepolia testnet: 1,000 test USDC donated, 980 paid to two recipients and accounted for with 7 documents, 20 refunded. One statement was returned for a missing receipt and corrected.
+
+**➜ [Follow it step by step, with an Etherscan link for every transaction](docs/sepolia/README.md)**
+
+![The Sepolia campaign's fund statement in the app](docs/screenshots/10-sepolia-fund-statement.png)
+
+The contract source code is verified on Etherscan: [TrustFund](https://sepolia.etherscan.io/address/0x70E776d0C6EcC81108668cb74061b849303c8d55#code). To open the same campaign in the app without a wallet or a local blockchain, run `npm run install:all`, then `npm run frontend:sepolia`, and go to `http://localhost:5173`.
+
+The tokens are test tokens, the organisations and invoices are fictional, and the project team controls every wallet.
+
+---
+
 ## What it looks like
 
 **1. The money flow.** Donors fund the escrow contract, the contract pays the recipient, the recipient accounts for it.
@@ -102,6 +116,7 @@ Blockchain Project/
     ├── DEMO_CHEAT_SHEET.md
     ├── DEMO_AND_SEPOLIA_GUIDE.md
     ├── THREAT_MODEL_AND_LIMITATIONS.md
+    ├── sepolia/                  # Evidence of the public testnet run
     ├── screenshots/
     ├── future-work/              # AidVoucher1155.sol, not deployed
     └── sample-proofs/            # Files for the document check demo
@@ -139,20 +154,21 @@ The demo script is in [docs/DEMO_CHEAT_SHEET.md](docs/DEMO_CHEAT_SHEET.md). Sepo
 
 `npm run contracts:test` runs 28 tests covering the full donation-to-statement cycle, refunds, disputes, deadlines, role separation, signatures, reentrancy and vote dilution. Coverage is 81% of lines and 50% of branches, so not every failure path is tested.
 
-Average gas from the test suite:
+Gas per action, on the local test chain and in the Sepolia run of 24 December 2026:
 
-| Action | Paid by | Gas |
-| :--- | :--- | ---: |
-| Create a campaign | Organizer | 926,353 |
-| Donate ETH | Donor | 462,932 |
-| Donate USDC | Donor | 547,403 |
-| Vote on an estimate | Donor | 108,737 |
-| Pay a milestone | Organizer or verifier | 171,790 |
-| File a statement | Recipient, or the relayer | 174,482 |
-| Review a statement | Verifier | 121,723 |
-| Claim a refund | Donor | 106,469 |
+| Action | Paid by | Local | Sepolia |
+| :--- | :--- | ---: | ---: |
+| Create a campaign (2 milestones) | Organizer | 1,183,329 | 5,264,880 |
+| Donate USDC (first donation) | Donor | 538,890 | 2,382,678 |
+| Vote on an estimate | Donor | 95,340–107,079 | 191,760–277,119 |
+| Pay a milestone | Organizer or verifier | 179,065–196,153 | 547,745–645,653 |
+| File a statement (first time) | Recipient, or the relayer | 178,081 | 840,400 |
+| Accept a statement | Verifier | 156,443–185,609 | 510,323–634,709 |
+| Claim a refund | Donor | 108,444–147,444 | 294,168–501,624 |
 
-A donation costs far more than a plain transfer (21,000 gas) because the contract stores the donor's record and voting checkpoint. On Ethereum mainnet this would be too expensive for small donations; a layer-2 network would suit real use better.
+The same contract costs up to five times more on Sepolia because that network already runs the Glamsterdam upgrade. [EIP-8037](https://eips.ethereum.org/EIPS/eip-8037) raises the price of each new storage slot from 20,000 to 97,920 gas, and this contract stores a lot: every donation writes a donor record and a voting checkpoint. The upgrade [has no mainnet date yet](https://blog.ethereum.org/2026/12/01/glamsterdam-hoodi-reschedule).
+
+The lesson for a real deployment is to use a layer-2 network, and to keep on-chain only what the contract needs for its decisions.
 
 ## Future work
 

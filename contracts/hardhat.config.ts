@@ -50,8 +50,9 @@ const config: HardhatUserConfig = {
     enabled: Boolean(ETHERSCAN_API_KEY),
     apiKey: ETHERSCAN_API_KEY,
   },
+  // The Sourcify API that this plugin version calls has been shut down
   sourcify: {
-    enabled: true,
+    enabled: false,
   },
   paths: {
     sources: "./contracts",

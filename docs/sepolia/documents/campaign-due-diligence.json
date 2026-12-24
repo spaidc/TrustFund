@@ -1,0 +1,19 @@
+{
+  "type": "due_diligence",
+  "reviewedBy": "TrustFund Screening Committee (Demo)",
+  "checks": [
+    {
+      "label": "Both recipients are active in the Recipient Registry",
+      "passed": true
+    },
+    {
+      "label": "Recipient consent recorded on-chain",
+      "passed": true
+    },
+    {
+      "label": "USDC address matches the registry allowlist",
+      "passed": true
+    }
+  ],
+  "notes": "Demonstration review with sample documents."
+}

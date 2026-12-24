@@ -131,6 +131,10 @@ Kịch bản đi theo đúng một đồng tiền: quyên góp → chi → sao k
 
 **Recipient chi không hết thì sao?** Sao kê ghi rõ phần chưa chi. Contract chưa có hàm hoàn trả; đây là hướng phát triển.
 
+**Đã chạy trên blockchain công khai chưa?** Rồi, một vòng đầy đủ trên Sepolia, có link Etherscan cho từng giao dịch: [sepolia/README.md](sepolia/README.md). Tiền là token thử nghiệm và nhóm điều khiển mọi ví.
+
+**Phí gas có đắt không?** Có. Lần góp USDC đầu tiên tốn khoảng 0,54 triệu gas trên chain local và 2,38 triệu trên Sepolia, vì Sepolia đã áp dụng EIP-8037, tăng phí lưu trữ mới. Dùng thật thì nên chạy trên layer-2.
+
 ---
 
 ## 6. Sự cố thường gặp

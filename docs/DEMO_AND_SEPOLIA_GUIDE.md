@@ -34,8 +34,8 @@ The scripts deploy the contracts, run one complete campaign and write the eviden
    ```bash
    npm run sepolia:wallets
    ```
-2. **Get test ETH** for wallet `#0` from a faucet. 0.02 ETH is plenty at normal testnet prices: the whole run uses about 20 million gas. Wallet `#0` pays for the deployment and sends gas money to the other wallets.
-3. **Add the keys** to `contracts/.env` (see `contracts/.env.example`): `PINATA_JWT` for IPFS and, optionally, `ETHERSCAN_API_KEY` for source code verification.
+2. **Get test ETH** for wallet `#0` from a faucet. 0.02 ETH is plenty at normal testnet prices: the run on 24 December 2026 used less than 0.01 ETH. Wallet `#0` pays for the deployment and sends gas money to the other wallets.
+3. **Add the keys** to `contracts/.env` (see `contracts/.env.example`): `PINATA_JWT` for IPFS and `ETHERSCAN_API_KEY` for `sepolia:verify`.
 4. **Deploy, verify and run:**
    ```bash
    npm run sepolia:deploy
@@ -75,4 +75,5 @@ Ready-made captures of most of these are in [screenshots/](screenshots/).
 | 9 | `/recipient` as #5, statement form open | One line per invoice, totals checked |
 | 10 | `/admin` → Statements as #0 | Estimate next to the statement, accept or return |
 | 11 | `/campaign/3` as #2 | Refund from a cancelled campaign |
-| 12 | Terminal with `npm run contracts:test` | 28 passing tests |
+| 12 | [sepolia/README.md](sepolia/README.md) and one transaction opened on Etherscan | The same cycle on a public blockchain |
+| 13 | Terminal with `npm run contracts:test` | 28 passing tests |

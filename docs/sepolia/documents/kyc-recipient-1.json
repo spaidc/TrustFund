@@ -1,0 +1,10 @@
+{
+  "type": "entity_kyc",
+  "orgName": "Quang Tri Relief Team (Demo)",
+  "registrationNumber": "DEMO-RELIEF-041",
+  "jurisdiction": "Quang Tri Province, Vietnam",
+  "verifiedDocuments": [
+    "Sample organisation charter",
+    "Sample relief authorisation"
+  ]
+}

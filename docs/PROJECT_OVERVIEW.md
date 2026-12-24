@@ -75,7 +75,16 @@ Các nhánh khi có vấn đề:
 
 ---
 
+## Bằng chứng trên blockchain công khai
+
+Một chiến dịch đầy đủ đã chạy trên Sepolia ngày 24/12/2026: 1.000 USDC thử nghiệm vào, 980 chi cho hai Recipient, 20 hoàn lại cho donor. Từng giao dịch có link Etherscan, từng chứng từ có link IPFS: [sepolia/README.md](sepolia/README.md).
+
+---
+
 ## Giới hạn cần nói rõ trong báo cáo
+
+- Mọi ví trong bản chạy Sepolia đều do nhóm điều khiển; token, tổ chức và hóa đơn là dữ liệu mẫu.
+- Phí gas cao do contract lưu nhiều dữ liệu. Số đo nằm trong [README](../README.md#tests-and-measurements).
 
 - Blockchain chứng minh file **không bị sửa sau khi nộp**, không chứng minh hóa đơn là thật. Vì vậy cần verifier, donor và tra cứu hóa đơn điện tử trên cổng của cơ quan thuế.
 - Tiền đã chuyển cho Recipient thì contract không đòi lại được. Chia nhỏ theo milestone giúp giới hạn thiệt hại ở một milestone.

@@ -605,7 +605,7 @@ export const CampaignDetailPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             {isUsdc && (
               <span className="rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 font-semibold text-sky-800">
-                USDC Stablecoin Escrow (0 FX Volatility)
+                Held in USDC (stablecoin)
               </span>
             )}
             {campaignMeta && campaignMeta.goalReachedDonationId > 0 ? (

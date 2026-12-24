@@ -1,0 +1,63 @@
+{
+  "type": "expense_statement",
+  "preparedBy": "Ban X Primary School Board (Demo)",
+  "location": "Ban X Primary School, Quang Tri Province",
+  "statementDate": "2026-12-24",
+  "asset": "USDC",
+  "receivedAmount": "600",
+  "totalSpent": "600",
+  "exchangeRateNote": "Illustrative demo rate: 1 USDC = 26,000 VND",
+  "lineItems": [
+    {
+      "description": "Galvanised roofing sheet, 180 m2",
+      "docType": "e_invoice",
+      "sellerName": "Demo Building Materials JSC",
+      "sellerTaxId": "3200000020",
+      "invoiceSerial": "1C26TBM",
+      "invoiceNumber": "00000531",
+      "invoiceDate": "2026-12-24",
+      "amount": "360",
+      "amountVnd": 9360000,
+      "attachment": {
+        "cid": "QmSexaBGY9fhwcpcmMEhXteWr1Nyr4qJ1CEz4qV3zCzdwL",
+        "sha256": "0xdffefcef31e313093393bd6a231a19e6f46b3dd0650cbb7bbab17d55188f01c9",
+        "name": "invoice-00000531.pdf"
+      }
+    },
+    {
+      "description": "Two-seat desk and bench set x 20",
+      "docType": "e_invoice",
+      "sellerName": "Demo School Furniture Co., Ltd",
+      "sellerTaxId": "3110000033",
+      "invoiceSerial": "1C26TSF",
+      "invoiceNumber": "00000218",
+      "invoiceDate": "2026-12-24",
+      "amount": "180",
+      "amountVnd": 4680000,
+      "attachment": {
+        "cid": "QmTWGBhf8hgUDnwajfujtdK51KJWYcKKJXTJAk7C2hYKsf",
+        "sha256": "0xc18d3373314c675b5d49e2be355cf23c5dc5bc7bf2e6835882696f763ad15271",
+        "name": "invoice-00000218.pdf"
+      }
+    },
+    {
+      "description": "Installation labour",
+      "docType": "receipt",
+      "sellerName": "Local builder (no e-invoice)",
+      "sellerTaxId": "",
+      "invoiceSerial": "",
+      "invoiceNumber": "R-02",
+      "invoiceDate": "2026-12-24",
+      "amount": "60",
+      "amountVnd": 1560000,
+      "attachment": {
+        "cid": "QmRThibcgA3f1Ro83Exzz2cPxuRzof8JcUPxdMhLN2Hkiv",
+        "sha256": "0xbf736d58e7bdc8939bfa0699912b5a58dcf016569969320361b35a6f7958ac6f",
+        "name": "receipt-R-02.pdf"
+      }
+    }
+  ],
+  "beneficiariesReached": 160,
+  "unitLabel": "primary school students",
+  "notes": "The roof was finished and the desks are in use."
+}

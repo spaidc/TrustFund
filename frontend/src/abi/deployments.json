@@ -9,5 +9,16 @@
     "deployedAt": "2026-12-24T08:35:50.411Z",
     "deployTxHash": "0xd57a6630d9ada6bbeeab72c2763c2fc1b50fcc4375dd2865afa7f14ffb88d035",
     "deployBlock": 3
+  },
+  "11155111": {
+    "address": "0x70E776d0C6EcC81108668cb74061b849303c8d55",
+    "registryAddress": "0xeF75989B4E5Dc302E159DDdFE60F3969bf878DEF",
+    "libraryAddress": "0x76D3256345c52B0ee74006A200DB21995CDE650e",
+    "timelockAddress": "0x001ec28e0273E6b77B88D6C0ce992cCB556E9DA4",
+    "usdcAddress": "0xa244954087b9caE37602d0382124343CaBba1c87",
+    "networkName": "sepolia",
+    "deployedAt": "2026-12-24T09:02:14.398Z",
+    "deployTxHash": "0xe2d00f474c9c91100dfee496a4d46b67115ab424205b263ed2b9dadec6efad87",
+    "deployBlock": 12401975
   }
 }

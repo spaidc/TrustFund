@@ -37,7 +37,7 @@ const address = (a: string) => `[\`${a}\`](${SCAN}/address/${a})`;
 export function writeReport(e: Evidence, file: string): void {
   const hashOf = (key: string) => e.steps.find((s) => s.key === key)?.hash ?? "";
   const doc = (name: string) =>
-    `[${name}](documents/${name}) · [IPFS](https://ipfs.io/ipfs/${e.documents[name].cid})`;
+    `[${name}](documents/${name}) · [IPFS](https://ipfs.filebase.io/ipfs/${e.documents[name].cid})`;
   const setup = e.steps.filter((s) => /^(fund|kyc|mint|allow)-/.test(s.key));
   const main = e.steps.filter((s) => !setup.includes(s));
   const rows = (steps: Evidence["steps"]) =>

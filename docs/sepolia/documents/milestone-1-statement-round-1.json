@@ -1,0 +1,74 @@
+{
+  "type": "expense_statement",
+  "preparedBy": "Quang Tri Relief Team (Demo)",
+  "location": "Commune cultural centre, Quang Tri Province",
+  "statementDate": "2026-12-24",
+  "asset": "USDC",
+  "receivedAmount": "380",
+  "totalSpent": "380",
+  "exchangeRateNote": "Illustrative demo rate: 1 USDC = 26,000 VND",
+  "lineItems": [
+    {
+      "description": "Rice, 5 kg bag x 200",
+      "docType": "e_invoice",
+      "sellerName": "Demo Rice Trading Co., Ltd",
+      "sellerTaxId": "3200000020",
+      "invoiceSerial": "1C26TRA",
+      "invoiceNumber": "00000412",
+      "invoiceDate": "2026-12-24",
+      "amount": "220",
+      "amountVnd": 5720000,
+      "attachment": {
+        "cid": "QmTXKkx4PoVLhh2DzeDyfh3SF3eQsdPtAvekF76huafeyM",
+        "sha256": "0xf058d3fdae36c3ed6ac6833d36ae4aa509d79b0f53bdb4b8e73886232d638c04",
+        "name": "invoice-00000412.pdf"
+      }
+    },
+    {
+      "description": "Drinking water, 5 L bottle x 400",
+      "docType": "e_invoice",
+      "sellerName": "Demo Pure Water JSC",
+      "sellerTaxId": "3200000013",
+      "invoiceSerial": "1C26TPW",
+      "invoiceNumber": "00001093",
+      "invoiceDate": "2026-12-24",
+      "amount": "100",
+      "amountVnd": 2600000,
+      "attachment": {
+        "cid": "QmfSqXLvuSSdFPjFqc3ndzwrPgU9trGTKWRCUb35dRN6md",
+        "sha256": "0xcdea1a1ba3cc8e24bc454cd9a46f1887b436a07bdea16fcb09524a7200b4dcc8",
+        "name": "invoice-00001093.pdf"
+      }
+    },
+    {
+      "description": "Soap and first-aid pack x 200",
+      "docType": "e_invoice",
+      "sellerName": "Demo Medical Supplies Co., Ltd",
+      "sellerTaxId": "3110000033",
+      "invoiceSerial": "1C26TMS",
+      "invoiceNumber": "00000077",
+      "invoiceDate": "2026-12-24",
+      "amount": "45",
+      "amountVnd": 1170000,
+      "attachment": {
+        "cid": "QmaoDx5qkW1ditffaV3W92zN3FHN5oa3Sdo85PZQjjhkCX",
+        "sha256": "0x520f1e2e64f5b2ea8a842e7472a33cc50b1a20c1273fdce924db7f6214686685",
+        "name": "invoice-00000077.pdf"
+      }
+    },
+    {
+      "description": "Boat hire to flooded hamlets, 2 days",
+      "docType": "receipt",
+      "sellerName": "Local boat owner (no e-invoice)",
+      "sellerTaxId": "",
+      "invoiceSerial": "",
+      "invoiceNumber": "R-01",
+      "invoiceDate": "2026-12-24",
+      "amount": "15",
+      "amountVnd": 390000
+    }
+  ],
+  "beneficiariesReached": 200,
+  "unitLabel": "flood-affected households",
+  "notes": "The boat owner's receipt will follow."
+}

@@ -1,0 +1,17 @@
+{
+  "type": "proposal",
+  "title": "Central Vietnam Flood Relief — Sepolia Demonstration",
+  "summary": "Relief packages for 200 households, then a new roof and desks for a primary school.",
+  "location": "Quang Tri Province",
+  "targetBeneficiaries": "200 flood-affected households and 160 primary school students",
+  "budgetBreakdown": [
+    {
+      "item": "200 Emergency Food & Clean Water Packages",
+      "estimated": "400 USDC"
+    },
+    {
+      "item": "Ban X Primary School Roof & Student Desks",
+      "estimated": "600 USDC"
+    }
+  ]
+}
